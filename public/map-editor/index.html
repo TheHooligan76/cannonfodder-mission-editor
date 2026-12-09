@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CannonFodder Map Editor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Press+Start+2P&display=swap">
+<style>
+:root{--bg:oklch(0.2 0.02 120);--panel:oklch(0.25 0.025 120);--ink:oklch(0.93 0.03 95);--muted:oklch(0.72 0.04 100);--line:oklch(0.38 0.04 120);--acc:oklch(0.8 0.14 85);--acct:oklch(0.2 0.03 110);--bad:oklch(0.6 0.2 28);color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:13px/1.4 'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+label{display:flex;align-items:center;gap:5px;white-space:nowrap}
+select,input,button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:3px 7px}
+input[type=number]{width:58px}
+button{cursor:pointer;transition:border-color .15s,background-color .15s}button:hover{border-color:var(--acc)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){button{transition:none}}
+button.on,button.pri{background:var(--acc);color:var(--acct);border-color:var(--acc)}
+.sep{width:1px;align-self:stretch;background:var(--line)}
+main{flex:1;display:flex;min-height:0}
+aside{width:520px;max-width:62vw;min-height:0;display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line)}
+aside h2{font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin:0;padding:8px 12px;border-bottom:1px solid var(--line);color:var(--acc)}
+aside h2 span{color:var(--muted)}
+#palwrap{flex:0 1 auto;min-height:120px;overflow:auto;padding:8px 12px;touch-action:pan-y}
+#pal,#huts{display:block;image-rendering:pixelated;cursor:grab}
+#hutwrap{padding:8px 12px;border-bottom:1px solid var(--line);flex:1 1 0;min-height:150px;overflow-y:auto;overflow-x:hidden}
+#stage{position:relative;width:fit-content}#txt2{position:absolute;left:0;top:0;pointer-events:none}
+button[hidden]{display:none}.gen #txt{width:190px}
+#hnote{color:var(--muted);font-size:12px}
+.gen{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;width:100%;padding-top:6px;border-top:1px dashed var(--line)}
+.gen input[type=text]{width:110px}.gen input[type=range]{width:90px;padding:0}
+#work{flex:1;overflow:auto;padding:12px}
+#map{display:block;image-rendering:pixelated;touch-action:none;cursor:crosshair;box-shadow:0 0 0 1px var(--line)}
+#status{padding:5px 12px;border-top:1px solid var(--line);background:var(--panel);font-variant-numeric:tabular-nums;display:flex;gap:16px;flex-wrap:wrap}
+#hint{color:var(--muted)}#hint.warn{color:var(--bad);font-weight:600}
+#ghost{position:fixed;pointer-events:none;display:none;z-index:9;opacity:.85;outline:2px solid var(--acc)}
+#ghost.bad{outline-color:var(--bad)}
+#ov{position:fixed;inset:0;background:#000b;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:20;padding:16px}
+#ov img{max-width:92vw;max-height:72vh;image-rendering:pixelated;background:#000;border:2px solid var(--line)}
+#ov p{color:#eee;margin:0;text-align:center}
+#ov a{background:var(--acc);color:var(--acct);padding:6px 14px;border-radius:6px;text-decoration:none}
+#ctx{position:fixed;z-index:30;min-width:180px;display:flex;flex-direction:column;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0008}
+#ctx[hidden],#dlg[hidden],#dlgI[hidden]{display:none}
+#ctx button{border:0;background:none;text-align:left;padding:6px 10px;border-radius:5px}#ctx button:hover,#ctx button:focus-visible{background:var(--acc);color:var(--acct);outline:none}
+#dlg{position:fixed;inset:0;z-index:40;background:#000a;display:flex;align-items:center;justify-content:center;padding:16px}
+#dlgF{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;width:min(380px,100%);display:flex;flex-direction:column;gap:10px}
+#dlgF h3{margin:0;font-size:14px;color:var(--acc)}#dlgF p{margin:0;color:var(--muted)}#dlgI{width:100%}
+#dlgE{color:var(--bad);min-height:1.4em}#dlgF .row{display:flex;justify-content:flex-end;gap:8px}
+button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+</style></head><body>
+<header>
+ <label>Tileset <select id="setSel"></select></label>
+ <label>Load original <select id="mapSel"></select></label>
+ <span class="sep"></span>
+ <label>Size <input id="w" type="number" min="5" max="200" value="40">×<input id="h" type="number" min="5" max="200" value="30"></label>
+ <button id="resize" title="Resize keeping content; new area uses the selected tile">Apply</button>
+ <button id="fillAll" title="Fill the whole map with the selected tile">Fill all</button>
+ <span class="sep"></span>
+ <button id="tPaint" class="on">Paint</button><button id="tFill">Fill</button><button id="tPick" title="Middle-click also picks">Pick</button>
+ <span class="sep"></span>
+ <label>Zoom <select id="zoom"><option value="1">1×</option><option value="2" selected>2×</option><option value="3">3×</option></select></label>
+ <label><input id="grid" type="checkbox" checked> Grid</label>
+ <button id="undo">Undo</button><button id="redo">Redo</button>
+ <button id="export" class="pri">Export PNG</button>
+ <button id="cExp" title="Download all your ★ custom structures (every tileset) as a .json file">Export Custom Structures</button>
+ <button id="cImp" title="Add custom structures from a .json file exported earlier">Import Custom Structures</button><input id="cFile" type="file" accept=".json,application/json" hidden>
+ <button id="clear" title="Fill the whole map with the ground tile and start fresh">Clear Map</button>
+ <div class="gen"><b>Random map</b>
+  <button id="rnd" title="Pick a new random seed and generate a map right away">Random</button>
+  <label>Seed <input id="seed" type="text" placeholder="random"></label>
+  <label title="Low = follows the original maps closely; high = more mixing (above 50 also allows freer tile combinations)">Variety <input id="var" type="range" min="0" max="100" value="35"></label>
+  <label>Huts <input id="nh" type="number" min="0" max="60" value="4"></label>
+  <button id="gen" class="pri" title="Uses the Size fields; learns tile flow from the original maps of this tileset">Generate</button>
+  <span class="sep"></span>
+  <label>Text <input id="txt" type="text" maxlength="80" placeholder="Text made of tiles" title="Letters are built from tiles of your selected tile. Type, press Insert Text, then click the map."></label>
+  <button id="insTxt" class="pri" hidden title="Place the text on the map, built from the currently selected tile">Insert Text</button>
+ </div>
+</header>
+<main>
+ <aside><h2>Structures <span style="font-weight:400;text-transform:none">· huts (⇆ mirrored), helipads, bridges (↻ rotated), islands, houses, warehouses, trees – click one then click the map, or drag it on. Huts go on clear ground only. ★ = your own structures (right-click or Delete removes them).</span></h2><div id="hutwrap"><canvas id="huts"></canvas><div id="hnote"></div></div><h2>Tiles <span id="selInfo"></span> <span style="font-weight:400;text-transform:none">· Ctrl+click or Shift+drag selects several · right-click a selection to add it to Structures · drag it onto the map</span></h2><div id="palwrap"><canvas id="pal"></canvas></div></aside>
+ <div id="work"><div id="stage"><canvas id="map"></canvas><canvas id="txt2"></canvas></div></div>
+</main>
+<div id="status"><span id="pos">–</span><span id="hint"></span></div>
+<canvas id="ghost" width="32" height="32"></canvas>
+<div id="ov"><p>Right-click / long-press the image to save it, or use the button.</p><img id="exImg" alt="Exported map"><a id="dl" download="cannon_fodder_map.png">Download PNG</a><button id="close">Close</button></div>
+<div id="ctx" role="menu" hidden></div>
+<div id="dlg" hidden><form id="dlgF" role="dialog" aria-modal="true" aria-labelledby="dlgT" aria-describedby="dlgD"><h3 id="dlgT"></h3><p id="dlgD"></p>
+ <label for="dlgI" style="display:none">Structure name</label><input id="dlgI" type="text" maxlength="40" autocomplete="off" aria-label="Structure name" placeholder="Structure name"><div id="dlgE" role="alert"></div>
+ <div class="row"><button type="button" id="dlgC">Cancel</button><button type="submit" id="dlgO" class="pri">OK</button></div></form></div>
+<script src="data.js"></script>
+<script src="editor.js"></script>
+</body></html>

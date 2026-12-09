@@ -1,0 +1,1725 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import type React from 'react'
+import { toast } from 'sonner'
+import {
+  FileDown,
+  FileUp,
+  Grid3x3,
+  Languages,
+  Helicopter,
+  ImageDown,
+  ImageUp,
+  Magnet,
+  Maximize,
+  Minus,
+  Plus,
+  Timer,
+  Trash2,
+  X,
+} from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { cn } from '@/lib/utils'
+import {
+  DEFAULT_RESOURCES,
+  loadResources,
+  nameFromFile,
+  persistResources,
+  sanitizeName,
+} from '@/lib/resources'
+import type { Resource } from '@/lib/resources'
+import {
+  baseName,
+  parseDat,
+  downloadFile,
+  pickSaveFile,
+  readFileAsDataURL,
+  savePickerSupport,
+  serializeDat,
+  writeToHandle,
+} from '@/lib/dat'
+import type { FileType, MissionTexts, Point } from '@/lib/dat'
+import { filledLanguages } from '@/lib/dat'
+import { MissionTextDialog } from './MissionTextDialog'
+import { FileRequester } from './FileRequester'
+import type { RequesterConfig } from './FileRequester'
+
+const GRID = 10
+const MIN_ZOOM = 0.25
+const MAX_ZOOM = 8
+const DRAG_TYPE = 'application/x-cf-resource'
+
+type MapState = {
+  url: string
+  fileName: string
+  width: number
+  height: number
+  img: HTMLImageElement
+}
+
+type Placement = {
+  uid: number
+  resourceId: string | null
+  /** Used when the resource is unknown (e.g. loaded from a .dat file). */
+  name: string
+  x: number
+  y: number
+}
+
+type Menu =
+  | { kind: 'resource'; id: string; x: number; y: number }
+  | { kind: 'placement'; uid: number; x: number; y: number }
+  | { kind: 'drop'; x: number; y: number }
+
+const DAT_TYPE: FileType = {
+  description: 'Mission data',
+  mime: 'text/plain',
+  ext: '.dat',
+}
+const PNG_TYPE: FileType = {
+  description: 'PNG image',
+  mime: 'image/png',
+  ext: '.png',
+}
+
+/** Message prefix for handing the current work to a new top-level tab. */
+const HANDOFF = 'cf-editor-handoff'
+type HandoffState = {
+  resources: Resource[]
+  map: { blob: Blob; fileName: string } | null
+  placements: Placement[]
+  iconScale: number
+  zoom: number
+  datName: string | null
+  timed?: boolean
+  timeLimit?: number
+  dropOff?: Point | null
+  texts?: MissionTexts
+}
+
+const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('Could not load image'))
+    img.src = src
+  })
+}
+
+export function MissionEditor({
+  active = true,
+  onDirtyChange,
+}: {
+  /** False while another editor tab is shown; keyboard shortcuts are ignored then. */
+  active?: boolean
+  /** Reports whether the mission has changes that are not saved to a .dat file. */
+  onDirtyChange?: (dirty: boolean) => void
+} = {}) {
+  const [resources, setResources] = useState<Resource[]>(DEFAULT_RESOURCES)
+  const [dims, setDims] = useState<Record<string, { w: number; h: number }>>({})
+  const [map, setMap] = useState<MapState | null>(null)
+  const [placements, setPlacements] = useState<Placement[]>([])
+  const [selected, setSelected] = useState<number | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const [iconScale, setIconScale] = useState(0.25)
+  const [showGrid, setShowGrid] = useState(true)
+  const [snapOn, setSnapOn] = useState(true)
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<Menu | null>(null)
+  const [renaming, setRenaming] = useState<Resource | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [datName, setDatName] = useState<string | null>(null)
+  const [timed, setTimed] = useState(false)
+  /** Mission time limit in seconds (used when `timed`). */
+  const [timeLimit, setTimeLimit] = useState(300)
+  const [requester, setRequester] = useState<RequesterConfig | null>(null)
+  /** Where the helicopter drops the team off (map pixels, marker centre). */
+  const [dropOff, setDropOff] = useState<Point | null>(null)
+  /** True while the next click on the map sets the drop-off point. */
+  const [pickingDrop, setPickingDrop] = useState(false)
+  /** Mission number, name and briefing per game language. */
+  const [texts, setTexts] = useState<MissionTexts>({})
+  const [editingTexts, setEditingTexts] = useState(false)
+  const textLangs = filledLanguages(texts)
+
+  const activeRef = useRef(active)
+  useEffect(() => {
+    activeRef.current = active
+  }, [active])
+
+  // ---- Unsaved work: the mission is dirty when its .dat content differs from
+  // what was last loaded or saved (null = take the current content as saved).
+  const missionSig = useMemo(
+    () =>
+      JSON.stringify([
+        placements.map((p) => [p.resourceId ?? p.name, p.x, p.y]),
+        timed ? timeLimit : null,
+        dropOff,
+        texts,
+      ]),
+    [placements, timed, timeLimit, dropOff, texts],
+  )
+  const savedSig = useRef<string | null>(null)
+  const [savedVersion, setSavedVersion] = useState(0)
+  const markSaved = useCallback(() => {
+    savedSig.current = null
+    setSavedVersion((v) => v + 1)
+  }, [])
+  useEffect(() => {
+    if (savedSig.current === null) savedSig.current = missionSig
+    onDirtyChange?.(missionSig !== savedSig.current)
+  }, [missionSig, savedVersion, onDirtyChange])
+
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const resInput = useRef<HTMLInputElement>(null)
+  const imgCache = useRef(new Map<string, HTMLImageElement>())
+  const uidRef = useRef(1)
+  const zoomAnchor = useRef<{
+    px: number
+    py: number
+    cx: number
+    cy: number
+  } | null>(null)
+  const dragRef = useRef<{
+    uid: number | 'drop'
+    dx: number
+    dy: number
+  } | null>(null)
+  const panRef = useRef<{
+    x: number
+    y: number
+    sl: number
+    st: number
+  } | null>(null)
+  const spaceDown = useRef(false)
+
+  const resourceById = useCallback(
+    (id: string | null) =>
+      id ? resources.find((r) => r.id === id) : undefined,
+    [resources],
+  )
+
+  // ---- Load persisted resource names / custom resources (client only)
+  const [hydrated, setHydrated] = useState(false)
+  useEffect(() => {
+    // localStorage only exists in the browser, so it is read after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setResources(loadResources())
+    setHydrated(true)
+  }, [])
+  useEffect(() => {
+    if (hydrated) persistResources(resources)
+  }, [resources, hydrated])
+
+  // ---- Load resource images to know their natural size
+  useEffect(() => {
+    for (const r of resources) {
+      if (imgCache.current.has(r.src)) {
+        const img = imgCache.current.get(r.src)!
+        if (img.complete && img.naturalWidth && !dims[r.id]) {
+          setDims((d) => ({
+            ...d,
+            [r.id]: { w: img.naturalWidth, h: img.naturalHeight },
+          }))
+        }
+        continue
+      }
+      const img = new Image()
+      imgCache.current.set(r.src, img)
+      img.onload = () =>
+        setDims((d) => ({
+          ...d,
+          [r.id]: { w: img.naturalWidth, h: img.naturalHeight },
+        }))
+      img.src = r.src
+    }
+  }, [resources, dims])
+
+  // ---- Coordinate helpers
+  const toMap = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = contentRef.current?.getBoundingClientRect()
+      if (!rect) return { x: 0, y: 0 }
+      return {
+        x: (clientX - rect.left) / zoom,
+        y: (clientY - rect.top) / zoom,
+      }
+    },
+    [zoom],
+  )
+
+  const snapPoint = useCallback(
+    (x: number, y: number) => {
+      const s = (v: number) =>
+        snapOn ? Math.round(v / GRID) * GRID : Math.round(v)
+      let sx = s(x)
+      let sy = s(y)
+      if (map) {
+        const maxX = snapOn
+          ? Math.floor((map.width - 1) / GRID) * GRID
+          : map.width - 1
+        const maxY = snapOn
+          ? Math.floor((map.height - 1) / GRID) * GRID
+          : map.height - 1
+        sx = Math.min(maxX, sx)
+        sy = Math.min(maxY, sy)
+      }
+      return { x: Math.max(0, sx), y: Math.max(0, sy) }
+    },
+    [snapOn, map],
+  )
+
+  // ---- Zoom
+  const zoomTo = useCallback(
+    (next: number, clientX?: number, clientY?: number) => {
+      const z = clampZoom(next)
+      const vp = viewportRef.current
+      if (vp && contentRef.current) {
+        const vr = vp.getBoundingClientRect()
+        const cx = clientX ?? vr.left + vr.width / 2
+        const cy = clientY ?? vr.top + vr.height / 2
+        const p = toMap(cx, cy)
+        zoomAnchor.current = { px: p.x, py: p.y, cx, cy }
+      }
+      setZoom(z)
+    },
+    [toMap],
+  )
+
+  useLayoutEffect(() => {
+    const a = zoomAnchor.current
+    const vp = viewportRef.current
+    const content = contentRef.current
+    if (!a || !vp || !content) return
+    zoomAnchor.current = null
+    const rect = content.getBoundingClientRect()
+    vp.scrollLeft += rect.left + a.px * zoom - a.cx
+    vp.scrollTop += rect.top + a.py * zoom - a.cy
+  }, [zoom])
+
+  const fitZoom = useCallback(() => {
+    const vp = viewportRef.current
+    if (!vp || !map) return
+    const z = Math.min(
+      (vp.clientWidth - 48) / map.width,
+      (vp.clientHeight - 48) / map.height,
+    )
+    setZoom(clampZoom(z))
+  }, [map])
+
+  // Mouse wheel zoom (needs a non-passive listener)
+  useEffect(() => {
+    const vp = viewportRef.current
+    if (!vp) return
+    const onWheel = (e: WheelEvent) => {
+      if (!map) return
+      e.preventDefault()
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+      zoomTo(zoom * factor, e.clientX, e.clientY)
+    }
+    vp.addEventListener('wheel', onWheel, { passive: false })
+    return () => vp.removeEventListener('wheel', onWheel)
+  }, [zoom, zoomTo, map])
+
+  // ---- Import / export
+  const importPng = useCallback(async (file: File) => {
+    if (!/png$/i.test(file.type) && !/\.png$/i.test(file.name)) {
+      toast.error('Please choose a PNG file')
+      return
+    }
+    const url = URL.createObjectURL(file)
+    try {
+      const img = await loadImage(url)
+      setMap((old) => {
+        if (old) URL.revokeObjectURL(old.url)
+        return {
+          url,
+          fileName: file.name,
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+          img,
+        }
+      })
+      setSelected(null)
+      requestAnimationFrame(() => {
+        const vp = viewportRef.current
+        if (!vp) return
+        const z = Math.min(
+          (vp.clientWidth - 48) / img.naturalWidth,
+          (vp.clientHeight - 48) / img.naturalHeight,
+        )
+        setZoom(clampZoom(Math.min(z, 2)))
+      })
+      toast.success(
+        `Loaded ${file.name} (${img.naturalWidth}×${img.naturalHeight})`,
+      )
+    } catch {
+      URL.revokeObjectURL(url)
+      toast.error('Could not read that PNG')
+    }
+  }, [])
+
+  const loadDat = useCallback(
+    async (file: File, confirmed = false) => {
+      const text = await file.text()
+      const {
+        entries,
+        errors,
+        timeLimit: loadedTime,
+        dropOff: loadedDrop,
+        texts: loadedTexts,
+      } = parseDat(text)
+      const loadedLangs = filledLanguages(loadedTexts)
+      if (!entries.length && !loadedDrop && !loadedLangs.length) {
+        toast.error('No entries found in that .dat file')
+        return
+      }
+      if (
+        placements.length &&
+        !confirmed &&
+        !window.confirm(
+          `Replace the ${placements.length} resources currently on the map?`,
+        )
+      )
+        return
+      const byName = new Map(resources.map((r) => [r.name.toLowerCase(), r]))
+      let unknown = 0
+      const next: Placement[] = entries.map((e) => {
+        const r = byName.get(e.name.toLowerCase())
+        if (!r) unknown++
+        return {
+          uid: uidRef.current++,
+          resourceId: r?.id ?? null,
+          name: e.name,
+          x: e.x,
+          y: e.y,
+        }
+      })
+      setPlacements(next)
+      setSelected(null)
+      setDatName(file.name)
+      setTimed(loadedTime != null)
+      if (loadedTime != null) setTimeLimit(loadedTime)
+      setDropOff(loadedDrop)
+      setPickingDrop(false)
+      setTexts(loadedTexts)
+      markSaved()
+      let msg = `Loaded ${next.length} resources from ${file.name}`
+      if (loadedDrop) msg += ` · team drop-off ${loadedDrop.x}:${loadedDrop.y}`
+      if (loadedLangs.length) msg += ` · text in ${loadedLangs.join(', ')}`
+      if (unknown) msg += ` · ${unknown} with unknown names`
+      if (errors.length)
+        msg += ` · skipped line ${errors.slice(0, 5).join(', ')}`
+      toast.success(msg)
+    },
+    [placements.length, resources, markSaved],
+  )
+
+  // ---- Open the editor in its own tab (where the system save dialog works),
+  // handing the current work over via postMessage.
+  const latest = useRef({
+    resources,
+    map,
+    placements,
+    iconScale,
+    zoom,
+    datName,
+    timed,
+    timeLimit,
+    dropOff,
+    texts,
+  })
+  useEffect(() => {
+    latest.current = {
+      resources,
+      map,
+      placements,
+      iconScale,
+      zoom,
+      datName,
+      timed,
+      timeLimit,
+      dropOff,
+      texts,
+    }
+  })
+
+  const openInOwnTab = useCallback(() => {
+    const url = new URL(window.location.href)
+    url.hash = 'handoff'
+    const w = window.open(url.toString(), '_blank')
+    if (!w) {
+      toast.error('The new tab was blocked — allow pop-ups for this site')
+      return
+    }
+    const onMessage = async (e: MessageEvent) => {
+      if (
+        e.source !== w ||
+        e.origin !== window.location.origin ||
+        e.data?.type !== `${HANDOFF}:ready`
+      )
+        return
+      window.removeEventListener('message', onMessage)
+      const s = latest.current
+      const state: HandoffState = {
+        resources: s.resources,
+        map: s.map
+          ? {
+              blob: await fetch(s.map.url).then((r) => r.blob()),
+              fileName: s.map.fileName,
+            }
+          : null,
+        placements: s.placements,
+        iconScale: s.iconScale,
+        zoom: s.zoom,
+        datName: s.datName,
+        timed: s.timed,
+        timeLimit: s.timeLimit,
+        dropOff: s.dropOff,
+        texts: s.texts,
+      }
+      w.postMessage({ type: `${HANDOFF}:state`, state }, window.location.origin)
+    }
+    window.addEventListener('message', onMessage)
+    setTimeout(() => window.removeEventListener('message', onMessage), 60_000)
+    setRequester(null)
+    toast.success(
+      'Opened the editor in a new tab with your work — save from there',
+    )
+  }, [])
+
+  // Receiving side: a tab opened by openInOwnTab asks its opener for the work.
+  useEffect(() => {
+    const opener = window.opener as Window | null
+    if (window.location.hash !== '#handoff' || !opener) return
+    const onMessage = (e: MessageEvent) => {
+      if (
+        e.source !== opener ||
+        e.origin !== window.location.origin ||
+        e.data?.type !== `${HANDOFF}:state`
+      )
+        return
+      window.removeEventListener('message', onMessage)
+      history.replaceState(
+        null,
+        '',
+        window.location.pathname + window.location.search,
+      )
+      const s = e.data.state as HandoffState
+      setResources(s.resources)
+      setPlacements(s.placements)
+      uidRef.current = Math.max(0, ...s.placements.map((p) => p.uid)) + 1
+      setIconScale(s.iconScale)
+      setDatName(s.datName)
+      setTimed(!!s.timed)
+      if (typeof s.timeLimit === 'number') setTimeLimit(s.timeLimit)
+      setDropOff(s.dropOff ?? null)
+      setTexts(s.texts ?? {})
+      if (s.map) {
+        const { blob, fileName } = s.map
+        const url = URL.createObjectURL(blob)
+        loadImage(url)
+          .then((img) => {
+            setMap({
+              url,
+              fileName,
+              width: img.naturalWidth,
+              height: img.naturalHeight,
+              img,
+            })
+            setZoom(clampZoom(s.zoom))
+          })
+          .catch(() => URL.revokeObjectURL(url))
+      }
+      toast.success('Your work was carried over from the preview')
+    }
+    window.addEventListener('message', onMessage)
+    opener.postMessage({ type: `${HANDOFF}:ready` }, window.location.origin)
+    return () => window.removeEventListener('message', onMessage)
+  }, [])
+
+  /**
+   * Opens the system "Save as" dialog straight away where the browser allows
+   * it; otherwise shows the in-app save requester, which downloads the file.
+   */
+  const saveAs = useCallback(
+    async (opts: {
+      kind: 'png' | 'dat'
+      title: string
+      description: string
+      suggestedName: string
+      type: FileType
+      makeBlob: () => Promise<Blob>
+      onSaved: (fileName: string) => void
+    }) => {
+      if (savePickerSupport() === 'available') {
+        // Called directly from the button click, so the dialog is allowed.
+        const handle = await pickSaveFile(opts.suggestedName, opts.type)
+        if (handle === 'cancelled') return
+        if (handle !== 'unavailable') {
+          try {
+            await writeToHandle(handle, await opts.makeBlob())
+            opts.onSaved(handle.name || opts.suggestedName)
+          } catch {
+            toast.error('Could not write the file')
+          }
+          return
+        }
+      }
+      setRequester({
+        mode: 'save',
+        kind: opts.kind,
+        title: opts.title,
+        description: opts.description,
+        suggestedName: opts.suggestedName,
+        onOpenInOwnTab:
+          savePickerSupport() === 'framed' ? openInOwnTab : undefined,
+        onSave: async (fileName) => {
+          try {
+            downloadFile(await opts.makeBlob(), fileName)
+          } catch {
+            toast.error('Could not create the file')
+            return false
+          }
+          opts.onSaved(fileName)
+          return true
+        },
+      })
+    },
+    [openInOwnTab],
+  )
+
+  const saveDat = useCallback(() => {
+    if (!placements.length && !dropOff && !textLangs.length) {
+      toast.error('Nothing to save yet — drag resources onto the map')
+      return
+    }
+    if (timed && timeLimit <= 0) {
+      toast.error('Set a time above 00:00 for the timed mission')
+      return
+    }
+    const text = serializeDat(
+      placements.map((p) => ({
+        name: resourceById(p.resourceId)?.name ?? p.name,
+        x: p.x,
+        y: p.y,
+      })),
+      timed ? timeLimit : null,
+      dropOff,
+      texts,
+    )
+    const count = placements.length
+    void saveAs({
+      kind: 'dat',
+      title: 'Save .DAT',
+      description: `Save ${count} placed resource${count === 1 ? '' : 's'}${dropOff ? ', the team drop-off point' : ''}${textLangs.length ? `, mission text (${textLangs.join(', ')})` : ''} as a text file (resource_name ; X:Y per line).`,
+      suggestedName: map
+        ? `${baseName(map.fileName)}.dat`
+        : (datName ?? 'mission.dat'),
+      type: DAT_TYPE,
+      makeBlob: async () => new Blob([text], { type: 'text/plain' }),
+      onSaved: (fileName) => {
+        setDatName(fileName)
+        markSaved()
+        toast.success(`Saved ${count} resources to ${fileName}`)
+      },
+    })
+  }, [
+    placements,
+    map,
+    datName,
+    resourceById,
+    saveAs,
+    timed,
+    timeLimit,
+    dropOff,
+    texts,
+    textLangs,
+    markSaved,
+  ])
+
+  const savePng = useCallback(() => {
+    if (!map) {
+      toast.error('Import a PNG map first')
+      return
+    }
+    const makeBlob = async () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = map.width
+      canvas.height = map.height
+      const ctx = canvas.getContext('2d')!
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(map.img, 0, 0)
+      for (const p of placements) {
+        const r = resourceById(p.resourceId)
+        const img = r ? imgCache.current.get(r.src) : undefined
+        if (r && img && img.naturalWidth) {
+          ctx.drawImage(
+            img,
+            p.x,
+            p.y,
+            img.naturalWidth * iconScale,
+            img.naturalHeight * iconScale,
+          )
+        } else {
+          ctx.strokeStyle = '#ff4040'
+          ctx.lineWidth = 2
+          ctx.strokeRect(p.x, p.y, GRID * 2, GRID * 2)
+          ctx.fillStyle = '#ff4040'
+          ctx.font = '10px monospace'
+          ctx.fillText(p.name, p.x, p.y - 2)
+        }
+      }
+      if (dropOff) drawDropOff(ctx, dropOff)
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob(res, 'image/png'),
+      )
+      if (!blob) throw new Error('Could not render PNG')
+      return blob
+    }
+    void saveAs({
+      kind: 'png',
+      title: 'Save PNG',
+      description: `Save the map (${map.width}×${map.height} px) with all placed resources drawn on it.`,
+      suggestedName: `${baseName(map.fileName)}_mission.png`,
+      type: PNG_TYPE,
+      makeBlob,
+      onSaved: (fileName) => toast.success(`Saved map image to ${fileName}`),
+    })
+  }, [map, placements, iconScale, resourceById, saveAs, dropOff])
+
+  const addResources = useCallback(async (files: FileList) => {
+    const added: Resource[] = []
+    for (const [i, file] of Array.from(files).entries()) {
+      if (!file.type.startsWith('image/')) continue
+      const src = await readFileAsDataURL(file)
+      added.push({
+        id: `custom_${Date.now()}_${i}`,
+        name: nameFromFile(file.name),
+        src,
+        custom: true,
+      })
+    }
+    if (!added.length) return
+    setResources((rs) => {
+      const taken = new Set(rs.map((r) => r.name.toLowerCase()))
+      const unique = added.map((r) => {
+        let name = r.name
+        let n = 2
+        while (taken.has(name.toLowerCase())) name = `${r.name}_${n++}`
+        taken.add(name.toLowerCase())
+        return { ...r, name }
+      })
+      return [...rs, ...unique]
+    })
+    toast.success(
+      `Added ${added.length} resource${added.length > 1 ? 's' : ''}`,
+    )
+  }, [])
+
+  const openImportPng = useCallback(() => {
+    setRequester({
+      mode: 'load',
+      kind: 'png',
+      title: 'Import PNG',
+      description: 'Choose the PNG map to place resources on.',
+      warning: map
+        ? `Replaces the current map (${map.fileName}). Placed resources are kept.`
+        : undefined,
+      onLoad: (file) => importPng(file),
+    })
+  }, [map, importPng])
+
+  const openLoadDat = useCallback(() => {
+    setRequester({
+      mode: 'load',
+      kind: 'dat',
+      title: 'Load .DAT',
+      description: 'Choose a mission .dat file (resource_name ; X:Y per line).',
+      warning: placements.length
+        ? `Loading replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map.`
+        : undefined,
+      onLoad: (file) => loadDat(file, true),
+    })
+  }, [placements.length, loadDat])
+
+  // ---- Placement editing
+  const deletePlacement = useCallback((uid: number) => {
+    setPlacements((ps) => ps.filter((p) => p.uid !== uid))
+    setSelected((s) => (s === uid ? null : s))
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!activeRef.current) return
+      const t = e.target as HTMLElement
+      if (t.closest('input, textarea, select, [role="dialog"]')) return
+      if (e.code === 'Space') {
+        if (t.closest('button, a')) return
+        spaceDown.current = e.type === 'keydown'
+        if (e.type === 'keydown') e.preventDefault()
+        return
+      }
+      if (e.type !== 'keydown') return
+      if (e.key === 'Escape') {
+        setSelected(null)
+        setMenu(null)
+        setPickingDrop(false)
+        return
+      }
+      if (selected == null) return
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        deletePlacement(selected)
+        return
+      }
+      const step = e.shiftKey ? 1 : GRID
+      const delta: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      }
+      const d = delta[e.key]
+      if (!d) return
+      e.preventDefault()
+      setPlacements((ps) =>
+        ps.map((p) =>
+          p.uid === selected
+            ? {
+                ...p,
+                x: Math.max(
+                  0,
+                  Math.min((map?.width ?? Infinity) - 1, p.x + d[0]),
+                ),
+                y: Math.max(
+                  0,
+                  Math.min((map?.height ?? Infinity) - 1, p.y + d[1]),
+                ),
+              }
+            : p,
+        ),
+      )
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('keyup', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKey)
+    }
+  }, [selected, deletePlacement, map])
+
+  // Close context menu on any outside click / scroll
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [menu])
+
+  // ---- Drag & drop from palette (and files from the desktop)
+  const onDragOver = (e: React.DragEvent) => {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+    if (map) {
+      const p = toMap(e.clientX, e.clientY)
+      setCursor(snapPoint(p.x, p.y))
+    }
+  }
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    const id = e.dataTransfer.getData(DRAG_TYPE)
+    if (id) {
+      if (!map) {
+        toast.error('Import a PNG map first')
+        return
+      }
+      const r = resourceById(id)
+      if (!r) return
+      const raw = toMap(e.clientX, e.clientY)
+      if (raw.x < 0 || raw.y < 0 || raw.x > map.width || raw.y > map.height) {
+        return
+      }
+      const p = snapPoint(raw.x, raw.y)
+      const uid = uidRef.current++
+      setPlacements((ps) => [
+        ...ps,
+        { uid, resourceId: r.id, name: r.name, ...p },
+      ])
+      setSelected(uid)
+      return
+    }
+    const file = e.dataTransfer.files[0]
+    if (!file) return
+    if (/\.dat$|\.txt$/i.test(file.name)) loadDat(file)
+    else importPng(file)
+  }
+
+  // ---- Pointer: move placements & pan
+  const onPlacementPointerDown = (e: React.PointerEvent, p: Placement) => {
+    if (e.button !== 0 || spaceDown.current || pickingDrop) return
+    e.stopPropagation()
+    setMenu(null)
+    setSelected(p.uid)
+    const m = toMap(e.clientX, e.clientY)
+    dragRef.current = { uid: p.uid, dx: m.x - p.x, dy: m.y - p.y }
+    viewportRef.current?.setPointerCapture(e.pointerId)
+  }
+
+  const onViewportPointerDown = (e: React.PointerEvent) => {
+    if (e.button === 1 || (e.button === 0 && spaceDown.current)) {
+      e.preventDefault()
+      const vp = viewportRef.current!
+      panRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        sl: vp.scrollLeft,
+        st: vp.scrollTop,
+      }
+      vp.setPointerCapture(e.pointerId)
+      return
+    }
+    if (e.button !== 0) return
+    setSelected(null)
+    if (pickingDrop && map) {
+      const m = toMap(e.clientX, e.clientY)
+      if (m.x < 0 || m.y < 0 || m.x > map.width || m.y > map.height) return
+      const p = snapPoint(m.x, m.y)
+      setDropOff(p)
+      setPickingDrop(false)
+      toast.success(`Team drop-off set at ${p.x}:${p.y}`)
+    }
+  }
+
+  const onDropPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || spaceDown.current || !dropOff) return
+    if (pickingDrop) return
+    e.stopPropagation()
+    setMenu(null)
+    setSelected(null)
+    const m = toMap(e.clientX, e.clientY)
+    dragRef.current = { uid: 'drop', dx: m.x - dropOff.x, dy: m.y - dropOff.y }
+    viewportRef.current?.setPointerCapture(e.pointerId)
+  }
+
+  const toggleDropPicking = () => {
+    if (!map) {
+      toast.error('Import a PNG map first')
+      return
+    }
+    setMenu(null)
+    setPickingDrop((v) => !v)
+  }
+
+  const onViewportPointerMove = (e: React.PointerEvent) => {
+    const vp = viewportRef.current
+    if (panRef.current && vp) {
+      vp.scrollLeft = panRef.current.sl - (e.clientX - panRef.current.x)
+      vp.scrollTop = panRef.current.st - (e.clientY - panRef.current.y)
+      return
+    }
+    if (!map) return
+    const m = toMap(e.clientX, e.clientY)
+    if (m.x >= 0 && m.y >= 0 && m.x <= map.width && m.y <= map.height) {
+      setCursor(snapPoint(m.x, m.y))
+    } else setCursor(null)
+    const d = dragRef.current
+    if (d) {
+      const p = snapPoint(m.x - d.dx, m.y - d.dy)
+      if (d.uid === 'drop') {
+        setDropOff((o) => (o && o.x === p.x && o.y === p.y ? o : p))
+        return
+      }
+      setPlacements((ps) =>
+        ps.map((q) =>
+          q.uid === d.uid && (q.x !== p.x || q.y !== p.y) ? { ...q, ...p } : q,
+        ),
+      )
+    }
+  }
+
+  const endPointer = (e: React.PointerEvent) => {
+    dragRef.current = null
+    panRef.current = null
+    const vp = viewportRef.current
+    if (vp?.hasPointerCapture(e.pointerId))
+      vp.releasePointerCapture(e.pointerId)
+  }
+
+  // ---- Rename
+  const openRename = (r: Resource) => {
+    setRenaming(r)
+    setRenameValue(r.name)
+    setMenu(null)
+  }
+
+  const commitRename = () => {
+    if (!renaming) return
+    const name = sanitizeName(renameValue)
+    if (!name) {
+      toast.error('Name cannot be empty')
+      return
+    }
+    const clash = resources.find(
+      (r) =>
+        r.id !== renaming.id && r.name.toLowerCase() === name.toLowerCase(),
+    )
+    if (clash) {
+      toast.error(`"${name}" is already used by another resource`)
+      return
+    }
+    setResources((rs) =>
+      rs.map((r) => (r.id === renaming.id ? { ...r, name } : r)),
+    )
+    setRenaming(null)
+    toast.success(`Renamed to ${name}`)
+  }
+
+  const deleteResource = (id: string) => {
+    const r = resourceById(id)
+    setMenu(null)
+    if (!r?.custom) return
+    const used = placements.filter((p) => p.resourceId === id).length
+    if (
+      used &&
+      !window.confirm(
+        `Remove "${r.name}" and its ${used} placements from the map?`,
+      )
+    )
+      return
+    setResources((rs) => rs.filter((x) => x.id !== id))
+    setPlacements((ps) => ps.filter((p) => p.resourceId !== id))
+  }
+
+  // ---- Render
+  const gridPx = GRID * zoom
+  const gridVisible = showGrid && gridPx >= 4
+  const selectedPlacement = placements.find((p) => p.uid === selected)
+  const selectedName = selectedPlacement
+    ? (resourceById(selectedPlacement.resourceId)?.name ??
+      selectedPlacement.name)
+    : null
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
+      <div className="flex min-h-0 flex-1 gap-4 p-4 sm:gap-6 sm:p-6">
+        {/* Resource palette */}
+        <aside className="flex w-44 shrink-0 flex-col rounded-[2rem] border-2 border-border bg-sidebar py-4 sm:w-52">
+          <div className="px-4 pb-3">
+            <h2 className="font-display text-[10px] uppercase tracking-wider text-primary">
+              Resources
+            </h2>
+            <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
+              Drag onto map · right-click to rename
+            </p>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-3">
+            <ul className="grid grid-cols-2 gap-2">
+              {resources.map((r) => (
+                <li key={r.id}>
+                  <div
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(DRAG_TYPE, r.id)
+                      e.dataTransfer.effectAllowed = 'copy'
+                      const img = e.currentTarget.querySelector('img')
+                      if (img) e.dataTransfer.setDragImage(img, 0, 0)
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      setMenu({
+                        kind: 'resource',
+                        id: r.id,
+                        x: e.clientX,
+                        y: e.clientY,
+                      })
+                    }}
+                    onDoubleClick={() => openRename(r)}
+                    title={`${r.name} — drag to the map, right-click to rename`}
+                    className="group flex cursor-grab flex-col items-center gap-1 rounded-lg border border-border bg-background/40 p-1.5 transition-colors hover:border-primary hover:bg-accent active:cursor-grabbing motion-reduce:transition-none"
+                  >
+                    <div className="flex aspect-square w-full items-center justify-center">
+                      <img
+                        src={r.src}
+                        alt={r.name}
+                        draggable={false}
+                        className="pixelated max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                    <span className="w-full truncate text-center text-[10px] text-foreground/90">
+                      {r.name}
+                    </span>
+                  </div>
+                </li>
+              ))}
+              <li>
+                <button
+                  type="button"
+                  onClick={() => resInput.current?.click()}
+                  className="flex aspect-[83/100] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-border text-muted-foreground transition-colors hover:border-primary hover:text-primary motion-reduce:transition-none"
+                >
+                  <Plus className="size-5" />
+                  <span className="px-1 text-center text-[10px] leading-tight">
+                    Add custom item
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </aside>
+
+        {/* Main area */}
+        <main className="flex min-w-0 flex-1 flex-col gap-3">
+          {/* Toolbar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={openImportPng}>
+              <ImageUp /> IMPORT PNG
+            </Button>
+            <Button variant="secondary" onClick={savePng} disabled={!map}>
+              <ImageDown /> SAVE PNG
+            </Button>
+            <Button variant="secondary" onClick={saveDat}>
+              <FileDown /> SAVE .DAT
+            </Button>
+            <Button variant="secondary" onClick={openLoadDat}>
+              <FileUp /> LOAD .DAT
+            </Button>
+            <div className="flex h-9 items-center gap-2 rounded-md border border-border px-3">
+              <Checkbox
+                id="timed-mission"
+                checked={timed}
+                onCheckedChange={(c) => setTimed(c === true)}
+              />
+              <label
+                htmlFor="timed-mission"
+                className="flex cursor-pointer items-center gap-1.5 text-sm font-medium select-none"
+              >
+                <Timer className="size-4" /> TIMED MISSION
+              </label>
+              {timed && (
+                <div
+                  className="flex items-center gap-1"
+                  role="group"
+                  aria-label="Time to complete the mission"
+                >
+                  <Input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={999}
+                    value={Math.floor(timeLimit / 60)}
+                    onChange={(e) => {
+                      const m = Math.min(
+                        999,
+                        Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                      )
+                      setTimeLimit((t) => m * 60 + (t % 60))
+                    }}
+                    className="h-7 w-16 px-2 text-right tabular-nums"
+                    aria-label="Minutes"
+                    title="Minutes"
+                  />
+                  <span className="text-sm text-muted-foreground">:</span>
+                  <Input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={59}
+                    value={String(timeLimit % 60).padStart(2, '0')}
+                    onChange={(e) => {
+                      const sec = Math.min(
+                        59,
+                        Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                      )
+                      setTimeLimit((t) => Math.floor(t / 60) * 60 + sec)
+                    }}
+                    className="h-7 w-14 px-2 text-right tabular-nums"
+                    aria-label="Seconds"
+                    title="Seconds"
+                  />
+                  <span className="text-xs text-muted-foreground">min:sec</span>
+                </div>
+              )}
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => setEditingTexts(true)}
+              title="Mission number, name and briefing for each game language"
+            >
+              <Languages /> MISSION TEXT
+              {textLangs.length > 0 && (
+                <span className="font-mono text-xs opacity-80">
+                  {textLangs.join(' ')}
+                </span>
+              )}
+            </Button>
+            <div className="flex h-9 items-center gap-1">
+              <Button
+                variant={pickingDrop ? 'default' : 'secondary'}
+                aria-pressed={pickingDrop}
+                onClick={toggleDropPicking}
+                disabled={!map}
+                title={
+                  pickingDrop
+                    ? 'Click on the map to set the drop point (Esc to cancel)'
+                    : 'Set where the helicopter drops off the team'
+                }
+              >
+                <Helicopter /> TEAM DROP-OFF
+                {dropOff && !pickingDrop && (
+                  <span className="tabular-nums opacity-80">
+                    {dropOff.x}:{dropOff.y}
+                  </span>
+                )}
+              </Button>
+              {dropOff && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => {
+                    setDropOff(null)
+                    setPickingDrop(false)
+                  }}
+                  aria-label="Remove team drop-off point"
+                  title="Remove team drop-off point"
+                >
+                  <X />
+                </Button>
+              )}
+            </div>
+
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <Button
+                variant={showGrid ? 'outline' : 'ghost'}
+                size="sm"
+                aria-pressed={showGrid}
+                onClick={() => setShowGrid((g) => !g)}
+                title="Show 10×10 grid"
+              >
+                <Grid3x3 /> Grid
+              </Button>
+              <Button
+                variant={snapOn ? 'outline' : 'ghost'}
+                size="sm"
+                aria-pressed={snapOn}
+                onClick={() => setSnapOn((s) => !s)}
+                title="Snap to 10×10 grid"
+              >
+                <Magnet /> Snap
+              </Button>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                Icon
+                <input
+                  type="range"
+                  min={10}
+                  max={150}
+                  step={5}
+                  value={Math.round(iconScale * 100)}
+                  onChange={(e) => setIconScale(Number(e.target.value) / 100)}
+                  className="w-20 accent-[var(--primary)]"
+                  aria-label="Icon size on map"
+                />
+                <span className="w-9 tabular-nums">
+                  {Math.round(iconScale * 100)}%
+                </span>
+              </label>
+              <div className="flex items-center gap-1 rounded-md border border-border px-1">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => zoomTo(zoom / 1.25)}
+                  aria-label="Zoom out"
+                  disabled={!map}
+                >
+                  <Minus />
+                </Button>
+                <input
+                  type="range"
+                  min={Math.log(MIN_ZOOM)}
+                  max={Math.log(MAX_ZOOM)}
+                  step={0.01}
+                  value={Math.log(zoom)}
+                  onChange={(e) => zoomTo(Math.exp(Number(e.target.value)))}
+                  className="w-24 accent-[var(--primary)] sm:w-32"
+                  aria-label="Zoom"
+                  disabled={!map}
+                />
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => zoomTo(zoom * 1.25)}
+                  aria-label="Zoom in"
+                  disabled={!map}
+                >
+                  <Plus />
+                </Button>
+                <button
+                  type="button"
+                  className="w-12 text-center text-xs tabular-nums text-muted-foreground hover:text-foreground"
+                  onClick={() => zoomTo(1)}
+                  title="Reset to 100%"
+                  disabled={!map}
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={fitZoom}
+                  aria-label="Fit map to view"
+                  disabled={!map}
+                >
+                  <Maximize />
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Map viewport */}
+          <div
+            ref={viewportRef}
+            className={cn(
+              'relative min-h-0 flex-1 overflow-auto rounded-[2rem] border-2 border-border bg-[oklch(0.16_0.015_120)]',
+              pickingDrop && 'cursor-crosshair border-primary',
+            )}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
+            onPointerDown={onViewportPointerDown}
+            onPointerMove={onViewportPointerMove}
+            onPointerUp={endPointer}
+            onPointerCancel={endPointer}
+            onPointerLeave={() => !dragRef.current && setCursor(null)}
+            onAuxClick={(e) => e.button === 1 && e.preventDefault()}
+          >
+            {map ? (
+              <div className="flex min-h-full min-w-full w-max items-center justify-center p-6">
+                <div
+                  ref={contentRef}
+                  className="relative shrink-0 shadow-2xl ring-1 ring-black/60"
+                  style={{ width: map.width * zoom, height: map.height * zoom }}
+                >
+                  <img
+                    src={map.url}
+                    alt={map.fileName}
+                    draggable={false}
+                    className="pixelated absolute inset-0 h-full w-full select-none"
+                  />
+                  {gridVisible && (
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        backgroundImage: [
+                          'linear-gradient(to right, rgba(255,230,140,0.35) 1px, transparent 1px)',
+                          'linear-gradient(to bottom, rgba(255,230,140,0.35) 1px, transparent 1px)',
+                          'linear-gradient(to right, rgba(255,255,255,0.14) 1px, transparent 1px)',
+                          'linear-gradient(to bottom, rgba(255,255,255,0.14) 1px, transparent 1px)',
+                        ].join(','),
+                        backgroundSize: `${gridPx * 10}px ${gridPx * 10}px, ${gridPx * 10}px ${gridPx * 10}px, ${gridPx}px ${gridPx}px, ${gridPx}px ${gridPx}px`,
+                      }}
+                    />
+                  )}
+                  {cursor && (
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute border border-primary/80 bg-primary/20"
+                      style={{
+                        left: cursor.x * zoom,
+                        top: cursor.y * zoom,
+                        width: Math.max(4, gridPx),
+                        height: Math.max(4, gridPx),
+                      }}
+                    />
+                  )}
+                  {placements.map((p) => {
+                    const r = resourceById(p.resourceId)
+                    const d = r ? dims[r.id] : undefined
+                    const name = r?.name ?? p.name
+                    const isSel = p.uid === selected
+                    return (
+                      <div
+                        key={p.uid}
+                        className={cn(
+                          'absolute cursor-move select-none',
+                          isSel && 'z-10',
+                        )}
+                        style={{ left: p.x * zoom, top: p.y * zoom }}
+                        title={`${name} ; ${p.x}:${p.y}`}
+                        onPointerDown={(e) => onPlacementPointerDown(e, p)}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setSelected(p.uid)
+                          setMenu({
+                            kind: 'placement',
+                            uid: p.uid,
+                            x: e.clientX,
+                            y: e.clientY,
+                          })
+                        }}
+                      >
+                        {r ? (
+                          <img
+                            src={r.src}
+                            alt={name}
+                            draggable={false}
+                            className={cn(
+                              'pixelated block max-w-none',
+                              isSel &&
+                                'outline-2 outline-offset-1 outline-primary',
+                            )}
+                            style={
+                              d
+                                ? {
+                                    width: d.w * iconScale * zoom,
+                                    height: d.h * iconScale * zoom,
+                                  }
+                                : { width: 20 * zoom }
+                            }
+                          />
+                        ) : (
+                          <div
+                            className={cn(
+                              'border-2 border-dashed border-destructive bg-destructive/20 px-1 text-[10px] text-white',
+                              isSel &&
+                                'outline-2 outline-offset-1 outline-primary',
+                            )}
+                            style={{
+                              minWidth: GRID * 2 * zoom,
+                              minHeight: GRID * 2 * zoom,
+                            }}
+                          >
+                            {name}
+                          </div>
+                        )}
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute -left-[3px] -top-[3px] size-[6px] rounded-full bg-destructive ring-1 ring-black"
+                        />
+                      </div>
+                    )
+                  })}
+                  {dropOff && (
+                    <div
+                      className={cn(
+                        'absolute z-20 -translate-x-1/2 -translate-y-1/2 select-none',
+                        pickingDrop ? 'pointer-events-none' : 'cursor-move',
+                      )}
+                      style={{ left: dropOff.x * zoom, top: dropOff.y * zoom }}
+                      title={`Team drop-off ; ${dropOff.x}:${dropOff.y} — drag to move, right-click to remove`}
+                      onPointerDown={onDropPointerDown}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setMenu({ kind: 'drop', x: e.clientX, y: e.clientY })
+                      }}
+                    >
+                      <div className="relative flex size-9 items-center justify-center rounded-full border-2 border-dashed border-primary bg-black/55 text-primary shadow-lg">
+                        <Helicopter className="size-5" aria-hidden />
+                        <span
+                          aria-hidden
+                          className="absolute left-1/2 top-1/2 size-[6px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-1 ring-black"
+                        />
+                      </div>
+                      <span className="pointer-events-none absolute left-1/2 top-full mt-0.5 -translate-x-1/2 whitespace-nowrap rounded bg-black/70 px-1 font-display text-[8px] leading-relaxed text-primary">
+                        DROP-OFF
+                      </span>
+                    </div>
+                  )}
+                  {pickingDrop && (
+                    <div className="pointer-events-none absolute left-1/2 top-2 z-30 -translate-x-1/2 rounded-md bg-black/75 px-3 py-1.5 text-xs text-primary shadow">
+                      Click to set the team drop-off point · Esc to cancel
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={openImportPng}
+                className="absolute inset-0 m-auto flex h-fit w-fit flex-col items-center gap-4 rounded-2xl border-2 border-dashed border-border px-10 py-12 text-center text-muted-foreground transition-colors hover:border-primary hover:text-foreground motion-reduce:transition-none"
+              >
+                <ImageUp className="size-10 text-primary" />
+                <span className="font-display text-xs text-primary">
+                  IMPORT PNG MAP
+                </span>
+                <span className="max-w-xs text-sm">
+                  Click or drop a PNG here. The map is divided into a 10×10
+                  pixel grid, with X=0 Y=0 at the top-left corner.
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Status bar */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground tabular-nums">
+            <span>
+              Map:{' '}
+              <span className="text-foreground">
+                {map ? `${map.fileName} · ${map.width}×${map.height}` : 'none'}
+              </span>
+            </span>
+            <span>
+              Cursor:{' '}
+              <span className="text-foreground">
+                {cursor ? `X:${cursor.x} Y:${cursor.y}` : '—'}
+              </span>
+            </span>
+            <span>
+              Placed:{' '}
+              <span className="text-foreground">{placements.length}</span>
+            </span>
+            <span>
+              Drop-off:{' '}
+              <span className="text-foreground">
+                {dropOff ? `X:${dropOff.x} Y:${dropOff.y}` : '—'}
+              </span>
+            </span>
+            {selectedPlacement && (
+              <span className="flex items-center gap-2">
+                Selected:{' '}
+                <span className="text-primary">
+                  {selectedName} ; {selectedPlacement.x}:{selectedPlacement.y}
+                </span>
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-destructive"
+                  onClick={() => deletePlacement(selectedPlacement.uid)}
+                  aria-label="Delete selected"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              </span>
+            )}
+            <span className="ml-auto hidden lg:inline">
+              Wheel: zoom · Space/middle-drag: pan · Arrows: nudge · Del: remove
+            </span>
+          </div>
+        </main>
+      </div>
+
+      {/* Hidden file inputs */}
+      <input
+        ref={resInput}
+        type="file"
+        accept="image/png,image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) addResources(e.target.files)
+          e.target.value = ''
+        }}
+      />
+
+      {/* Context menu */}
+      {menu && (
+        <div
+          role="menu"
+          className="fixed z-50 min-w-40 rounded-md border border-border bg-popover p-1 text-sm text-popover-foreground shadow-xl"
+          style={{
+            left: Math.min(menu.x, window.innerWidth - 180),
+            top: Math.min(menu.y, window.innerHeight - 120),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {menu.kind === 'drop' ? (
+            <MenuItem
+              destructive
+              onClick={() => {
+                setDropOff(null)
+                setMenu(null)
+              }}
+            >
+              Remove team drop-off
+            </MenuItem>
+          ) : (
+            (() => {
+              const resource =
+                menu.kind === 'resource'
+                  ? resourceById(menu.id)
+                  : resourceById(
+                      placements.find((p) => p.uid === menu.uid)?.resourceId ??
+                        null,
+                    )
+              return (
+                <>
+                  {resource && (
+                    <MenuItem onClick={() => openRename(resource)}>
+                      Rename “{resource.name}”…
+                    </MenuItem>
+                  )}
+                  {menu.kind === 'placement' && (
+                    <MenuItem
+                      destructive
+                      onClick={() => {
+                        deletePlacement(menu.uid)
+                        setMenu(null)
+                      }}
+                    >
+                      Remove from map
+                    </MenuItem>
+                  )}
+                  {menu.kind === 'resource' && resource?.custom && (
+                    <MenuItem
+                      destructive
+                      onClick={() => deleteResource(resource.id)}
+                    >
+                      Delete resource
+                    </MenuItem>
+                  )}
+                </>
+              )
+            })()
+          )}
+        </div>
+      )}
+
+      <FileRequester config={requester} onClose={() => setRequester(null)} />
+
+      {editingTexts && (
+        <MissionTextDialog
+          open
+          texts={texts}
+          onClose={() => setEditingTexts(false)}
+          onApply={(t) => {
+            setTexts(t)
+            setEditingTexts(false)
+          }}
+        />
+      )}
+
+      {/* Rename dialog */}
+      <Dialog open={!!renaming} onOpenChange={(o) => !o && setRenaming(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Rename resource</DialogTitle>
+            <DialogDescription>
+              This name is written to the .dat file as the resource_name. Spaces
+              become underscores; “;” and “:” are not allowed.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              commitRename()
+            }}
+            className="flex flex-col gap-4"
+          >
+            <div className="flex items-center gap-3">
+              {renaming && (
+                <img
+                  src={renaming.src}
+                  alt=""
+                  className="pixelated size-14 rounded border border-border object-contain"
+                />
+              )}
+              <Input
+                autoFocus
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                aria-label="Resource name"
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setRenaming(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit">Save name</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+function MenuItem({
+  children,
+  onClick,
+  destructive,
+}: {
+  children: React.ReactNode
+  onClick: () => void
+  destructive?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className={cn(
+        'block w-full rounded-sm px-3 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+        destructive && 'text-destructive-foreground hover:bg-destructive/30',
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** Draws the team drop-off marker (a target ring centred on the point). */
+function drawDropOff(ctx: CanvasRenderingContext2D, p: Point) {
+  ctx.save()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = '#000'
+  ctx.beginPath()
+  ctx.arc(p.x, p.y, 12, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.strokeStyle = '#ffd84a'
+  ctx.setLineDash([4, 3])
+  ctx.beginPath()
+  ctx.arc(p.x, p.y, 11, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.setLineDash([])
+  ctx.beginPath()
+  ctx.moveTo(p.x - 16, p.y)
+  ctx.lineTo(p.x - 6, p.y)
+  ctx.moveTo(p.x + 6, p.y)
+  ctx.lineTo(p.x + 16, p.y)
+  ctx.moveTo(p.x, p.y - 16)
+  ctx.lineTo(p.x, p.y - 6)
+  ctx.moveTo(p.x, p.y + 6)
+  ctx.lineTo(p.x, p.y + 16)
+  ctx.stroke()
+  ctx.fillStyle = '#ffd84a'
+  ctx.beginPath()
+  ctx.arc(p.x, p.y, 2, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.font = 'bold 10px monospace'
+  ctx.textAlign = 'center'
+  ctx.lineWidth = 3
+  ctx.strokeStyle = '#000'
+  ctx.strokeText('DROP-OFF', p.x, p.y + 28)
+  ctx.fillText('DROP-OFF', p.x, p.y + 28)
+  ctx.restore()
+}
