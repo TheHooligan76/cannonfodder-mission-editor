@@ -31,7 +31,8 @@ export type RequesterConfig =
       description: string
       /** Optional warning shown above the buttons (e.g. "replaces 12 resources"). */
       warning?: string
-      onLoad: (file: File) => Promise<void> | void
+      /** `extra` is a .dat picked together with a PNG map (same name). */
+      onLoad: (file: File, extra?: File) => Promise<void> | void
     }
   | {
       mode: 'save'
@@ -46,7 +47,8 @@ export type RequesterConfig =
     }
 
 const KIND = {
-  png: { ext: '.png', accept: 'image/png,.png', label: 'PNG image (*.png)' },
+  png: { ext: '.png', accept: 'image/png,.png,.dat,.txt',
+    label: 'PNG image (*.png), optionally with its .dat', },
   dat: {
     ext: '.dat',
     accept: '.dat,.txt,text/plain',
@@ -101,6 +103,8 @@ function RequesterDialog({
   onClose: () => void
 }) {
   const [file, setFile] = useState<File | null>(null)
+  /** A .dat chosen together with the PNG map. */
+  const [datFile, setDatFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [name, setName] = useState(
     config.mode === 'save' ? config.suggestedName : '',
@@ -152,10 +156,25 @@ function RequesterDialog({
   const kind = KIND[config.kind]
   const support = savePickerSupport()
 
-  const pick = (f: File | undefined | null) => {
-    if (!f) return
+  const pick = (files: FileList | File[] | null | undefined) => {
+    const list = Array.from(files ?? [])
+    if (!list.length) return
+    let f: File = list[0]
+    let dat: File | null = null
+    if (config.kind === 'png') {
+      // PNG map, optionally together with its mission .dat (same name)
+      f = list.find((x) => /\.png$/i.test(x.name)) ?? list[0]
+      const stem = f.name.replace(/\.[^.]+$/, '').toLowerCase()
+      dat =
+        list.find(
+          (x) =>
+            /\.(dat|txt)$/i.test(x.name) &&
+            x.name.replace(/\.[^.]+$/, '').toLowerCase() === stem,
+        ) ?? null
+    }
     setPreview(null)
     setFile(f)
+    setDatFile(dat)
   }
 
   const submit = async () => {
@@ -164,7 +183,7 @@ function RequesterDialog({
     try {
       if (config.mode === 'load') {
         if (!file) return
-        await config.onLoad(file)
+        await config.onLoad(file, datFile ?? undefined)
         onClose()
       } else {
         let n = name.trim().replace(/[\\/:*?"<>|]/g, '_')
@@ -218,7 +237,7 @@ function RequesterDialog({
                 onDrop={(e) => {
                   e.preventDefault()
                   setDragOver(false)
-                  pick(e.dataTransfer.files[0])
+                  pick(e.dataTransfer.files)
                 }}
                 className={cn(
                   'flex min-h-28 flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground transition-colors hover:border-primary hover:text-foreground focus-visible:border-primary focus-visible:outline-none motion-reduce:transition-none',
@@ -229,6 +248,7 @@ function RequesterDialog({
                 <span>
                   <span className="font-medium text-foreground">Browse…</span>{' '}
                   or drop a {kind.ext} file here
+                  {config.kind === 'png' && ' (add its .dat to load both)'}
                 </span>
                 <span className="text-xs">{kind.label}</span>
               </button>
@@ -236,9 +256,10 @@ function RequesterDialog({
                 ref={inputRef}
                 type="file"
                 accept={kind.accept}
+                multiple={config.kind === 'png'}
                 className="hidden"
                 onChange={(e) => {
-                  pick(e.target.files?.[0])
+                  pick(e.target.files)
                   e.target.value = ''
                 }}
               />
@@ -270,6 +291,11 @@ function RequesterDialog({
                       {preview?.type === 'dat' &&
                         ` · ${preview.count} line${preview.count === 1 ? '' : 's'}`}
                     </div>
+                    {datFile && (
+                      <div className="mt-1 text-xs text-foreground">
+                        + mission file {datFile.name} will be loaded too
+                      </div>
+                    )}
                     {preview?.type === 'dat' && preview.lines.length > 0 && (
                       <pre className="mt-2 max-h-28 overflow-auto rounded bg-background p-2 font-mono text-xs text-muted-foreground">
                         {preview.lines.join('\n')}

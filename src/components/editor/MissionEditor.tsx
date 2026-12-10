@@ -470,6 +470,33 @@ export function MissionEditor({
     [placements.length, resources, markSaved],
   )
 
+  /**
+   * Imports a PNG map and, when a project folder is set and holds a .dat with
+   * the same name (map.png → map.dat), loads that mission straight away.
+   */
+  const importPngAuto = useCallback(
+    async (file: File, picked?: File) => {
+      await importPng(file)
+      try {
+        if (picked) {
+          // .dat chosen / dropped together with the PNG
+          await loadDat(picked)
+          return
+        }
+        if (!projectDir) return
+        if (!(await ensureFolderAccess(projectDir))) return
+        const dat = await readFolderFile(
+          projectDir,
+          `${baseName(file.name)}.dat`,
+        )
+        await loadDat(dat)
+      } catch {
+        /* no matching .dat in the project folder: just the map */
+      }
+    },
+    [importPng, loadDat, projectDir],
+  )
+
   // ---- Open the editor in its own tab (where the system save dialog works),
   // handing the current work over via postMessage.
   const latest = useRef({
@@ -809,9 +836,9 @@ export function MissionEditor({
       warning: map
         ? `Replaces the current map (${map.fileName}). Placed resources are kept.`
         : undefined,
-      onLoad: (file) => importPng(file),
+      onLoad: (file, extra) => importPngAuto(file, extra),
     })
-  }, [map, importPng])
+  }, [map, importPngAuto])
 
   const loadFromProjectFolder = useCallback(
     async (name: string) => {
@@ -958,10 +985,20 @@ export function MissionEditor({
       setSelected(uid)
       return
     }
-    const file = e.dataTransfer.files[0]
+    const dropped = Array.from(e.dataTransfer.files)
+    const file =
+      dropped.find((f) => !/\.(dat|txt)$/i.test(f.name)) ?? dropped[0]
     if (!file) return
     if (/\.dat$|\.txt$/i.test(file.name)) loadDat(file)
-    else importPng(file)
+    else {
+      const stem = baseName(file.name).toLowerCase()
+      const dat = dropped.find(
+        (f) =>
+          /\.(dat|txt)$/i.test(f.name) &&
+          baseName(f.name).toLowerCase() === stem,
+      )
+      void importPngAuto(file, dat)
+    }
   }
 
   // ---- Pointer: move placements & pan
