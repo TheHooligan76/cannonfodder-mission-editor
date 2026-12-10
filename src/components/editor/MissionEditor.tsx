@@ -11,6 +11,8 @@ import { toast } from 'sonner'
 import {
   FileDown,
   FileUp,
+  ChevronLeft,
+  ChevronRight,
   FolderOpen,
   Grid3x3,
   Languages,
@@ -64,6 +66,9 @@ import { ProjectFolderDialog } from './ProjectFolderDialog'
 import {
   chooseProjectFolder,
   ensureFolderAccess,
+  findPartnerInFolder,
+  groupPairs,
+  pairKey,
   forgetProjectFolder,
   loadRememberedFolder,
   projectFolderSupported,
@@ -477,6 +482,7 @@ export function MissionEditor({
    */
   const importPngAuto = useCallback(
     async (file: File, picked?: File) => {
+      setMissionSet([])
       await importPng(file)
       try {
         if (picked) {
@@ -486,11 +492,8 @@ export function MissionEditor({
         }
         if (!projectDir) return
         if (!(await ensureFolderAccess(projectDir))) return
-        const dat = await readFolderFile(
-          projectDir,
-          `${baseName(file.name)}.dat`,
-        )
-        await loadDat(dat)
+        const dat = await findPartnerInFolder(projectDir, file.name, /\.(dat|txt)$/i)
+        if (dat) await loadDat(dat)
       } catch {
         /* no matching .dat in the project folder: just the map */
       }
@@ -504,16 +507,16 @@ export function MissionEditor({
    */
   const loadDatAuto = useCallback(
     async (file: File, pngPicked?: File, confirmed = false) => {
+      setMissionSet([])
       const ok = await loadDat(file, confirmed)
       if (ok === false) return
       let png = pngPicked
       if (!png && projectDir) {
         try {
           if (await ensureFolderAccess(projectDir))
-            png = await readFolderFile(
-              projectDir,
-              `${baseName(file.name)}.png`,
-            )
+            png =
+              (await findPartnerInFolder(projectDir, file.name, /\.png$/i)) ??
+              undefined
         } catch {
           /* no matching PNG in the project folder */
         }
@@ -521,6 +524,62 @@ export function MissionEditor({
       if (png) await importPng(png)
     },
     [loadDat, importPng, projectDir],
+  )
+
+  // ---- Several missions at once (several files chosen, or a project folder):
+  // ‹ › next to TEAM DROP-OFF step through them.
+  type SetItem = {
+    label: string
+    open: () => Promise<{ dat?: File; png?: File }>
+  }
+  const [missionSet, setMissionSet] = useState<SetItem[]>([])
+  const [setIdx, setSetIdx] = useState(0)
+
+  const openSetItem = useCallback(
+    async (items: SetItem[], i: number) => {
+      const it = items[i]
+      if (!it) return
+      try {
+        const { dat, png } = await it.open()
+        if (dat) {
+          const ok = await loadDat(dat, true)
+          if (ok === false) return
+        }
+        if (png) await importPng(png)
+        setMissionSet(items)
+        setSetIdx(i)
+      } catch {
+        toast.error(`Could not open ${it.label}`)
+      }
+    },
+    [loadDat, importPng],
+  )
+
+  const loadMany = useCallback(
+    async (files: File[]) => {
+      const pairs = groupPairs(files)
+      if (!pairs.length) return
+      await openSetItem(
+        pairs.map((p) => ({ label: p.label, open: async () => p })),
+        0,
+      )
+    },
+    [openSetItem],
+  )
+
+  const stepSet = useCallback(
+    async (d: number) => {
+      const n = missionSet.length
+      if (n < 2) return
+      if (
+        savedSig.current !== null &&
+        missionSig !== savedSig.current &&
+        !window.confirm('Discard the unsaved changes in this mission?')
+      )
+        return
+      await openSetItem(missionSet, (setIdx + d + n) % n)
+    },
+    [missionSet, setIdx, missionSig, openSetItem],
   )
 
   // ---- Open the editor in its own tab (where the system save dialog works),
@@ -863,21 +922,28 @@ export function MissionEditor({
         ? `Replaces the current map (${map.fileName}). Placed resources are kept.`
         : undefined,
       onLoad: (file, extra) => importPngAuto(file, extra),
+      onLoadMany: loadMany,
     })
-  }, [map, importPngAuto])
+  }, [map, importPngAuto, loadMany])
 
   const loadFromProjectFolder = useCallback(
-    async (name: string) => {
+    async (name: string, all: { name: string }[]) => {
       if (!projectDir) return
-      try {
-        const file = await readFolderFile(projectDir, name)
-        setFolderDialog(false)
-        await loadDatAuto(file, undefined, true)
-      } catch {
-        toast.error(`Could not read ${name}`)
-      }
+      const dir = projectDir
+      setFolderDialog(false)
+      const names = all
+        .map((f) => f.name)
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      const items: SetItem[] = names.map((n) => ({
+        label: n.replace(/\.[^.]+$/, ''),
+        open: async () => ({
+          dat: await readFolderFile(dir, n),
+          png: (await findPartnerInFolder(dir, n, /\.png$/i)) ?? undefined,
+        }),
+      }))
+      await openSetItem(items, Math.max(0, names.indexOf(name)))
     },
-    [projectDir, loadDatAuto],
+    [projectDir, openSetItem],
   )
 
   const openLoadDat = useCallback(async () => {
@@ -897,8 +963,9 @@ export function MissionEditor({
         ? `Loading replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map.`
         : undefined,
       onLoad: (file, extra) => loadDatAuto(file, extra, true),
+      onLoadMany: loadMany,
     })
-  }, [placements.length, loadDatAuto, projectDir])
+  }, [placements.length, loadDatAuto, loadMany, projectDir])
 
   // ---- Placement editing
   const deletePlacement = useCallback((uid: number) => {
@@ -1012,21 +1079,28 @@ export function MissionEditor({
       return
     }
     const dropped = Array.from(e.dataTransfer.files)
+    if (
+      new Set(
+        dropped
+          .filter((f) => /\.(png|dat|txt)$/i.test(f.name))
+          .map((f) => pairKey(f.name)),
+      ).size > 1
+    ) {
+      void loadMany(dropped)
+      return
+    }
     const file =
       dropped.find((f) => !/\.(dat|txt)$/i.test(f.name)) ?? dropped[0]
     if (!file) return
     if (/\.dat$|\.txt$/i.test(file.name)) {
-      const stem = baseName(file.name).toLowerCase()
       const png = dropped.find(
-        (f) => /\.png$/i.test(f.name) && baseName(f.name).toLowerCase() === stem,
+        (f) => /\.png$/i.test(f.name) && pairKey(f.name) === pairKey(file.name),
       )
       void loadDatAuto(file, png)
     } else {
-      const stem = baseName(file.name).toLowerCase()
       const dat = dropped.find(
         (f) =>
-          /\.(dat|txt)$/i.test(f.name) &&
-          baseName(f.name).toLowerCase() === stem,
+          /\.(dat|txt)$/i.test(f.name) && pairKey(f.name) === pairKey(file.name),
       )
       void importPngAuto(file, dat)
     }
@@ -1385,6 +1459,34 @@ export function MissionEditor({
                   </span>
                 )}
               </Button>
+              {missionSet.length > 1 && (
+                <div className="ml-1 flex items-center gap-1">
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => void stepSet(-1)}
+                    aria-label="Previous mission"
+                    title="Previous mission"
+                  >
+                    <ChevronLeft />
+                  </Button>
+                  <span
+                    className="max-w-40 truncate px-1 text-xs tabular-nums"
+                    title={missionSet[setIdx]?.label}
+                  >
+                    {setIdx + 1}/{missionSet.length} {missionSet[setIdx]?.label}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => void stepSet(1)}
+                    aria-label="Next mission"
+                    title="Next mission"
+                  >
+                    <ChevronRight />
+                  </Button>
+                </div>
+              )}
               {dropOff && (
                 <Button
                   variant="ghost"
@@ -1797,7 +1899,7 @@ export function MissionEditor({
             ? `Loading replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map.`
             : undefined
         }
-        onPick={(n) => void loadFromProjectFolder(n)}
+        onPick={(n, all) => void loadFromProjectFolder(n, all)}
         onBrowse={() => {
           setFolderDialog(false)
           setRequester({
@@ -1807,6 +1909,7 @@ export function MissionEditor({
             description:
               'Choose a mission .dat file (resource_name ; X:Y per line).',
             onLoad: (file, extra) => loadDatAuto(file, extra, true),
+            onLoadMany: loadMany,
           })
         }}
         onClose={() => setFolderDialog(false)}

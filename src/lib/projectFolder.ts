@@ -171,6 +171,33 @@ export async function writeFolderFile(
   await w.close()
 }
 
+/**
+ * Key for matching a map with its mission file: case, spaces/brackets and
+ * leading zeros are ignored ("Mission (01).png" ~ "mission_1.dat").
+ */
+export function pairKey(fileName: string): string {
+  return fileName
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase()
+    .replace(/\d+/g, (d) => String(parseInt(d, 10)))
+    .replace(/[^a-z0-9]+/g, '')
+}
+
+/** Finds the file in the folder that pairs with `fileName` (other extension). */
+export async function findPartnerInFolder(
+  dir: DirHandle,
+  fileName: string,
+  ext: RegExp,
+): Promise<File | null> {
+  const key = pairKey(fileName)
+  for await (const entry of dir.values()) {
+    if (entry.kind !== 'file' || !ext.test(entry.name)) continue
+    if (pairKey(entry.name) === key)
+      return (entry as FileHandleLike).getFile()
+  }
+  return null
+}
+
 /** Keeps the name inside the folder: no path separators, .dat extension. */
 export function safeDatName(name: string): string {
   const base = name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'mission'

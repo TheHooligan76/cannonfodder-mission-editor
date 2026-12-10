@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { savePickerSupport } from '@/lib/dat'
+import { pairKey } from '@/lib/projectFolder'
 
 export type FileKind = 'png' | 'dat'
 
@@ -166,14 +167,14 @@ function RequesterDialog({
         ? /\.png$/i.test(x.name)
         : /\.(dat|txt)$/i.test(x.name)
     const f = list.find(isMain) ?? list[0]
-    const stem = f.name.replace(/\.[^.]+$/, '').toLowerCase()
+    const key = pairKey(f.name)
     const partner =
       list.find(
         (x) =>
           x !== f &&
           !isMain(x) &&
           /\.(png|dat|txt)$/i.test(x.name) &&
-          x.name.replace(/\.[^.]+$/, '').toLowerCase() === stem,
+          pairKey(x.name) === key,
       ) ?? null
     setPreview(null)
     setFile(f)
