@@ -173,14 +173,6 @@ export function MissionEditor({
   /** Project folder holding the .dat files (Chromium browsers only). */
   const [projectDir, setProjectDir] = useState<DirHandle | null>(null)
   const [folderDialog, setFolderDialog] = useState(false)
-  // Several missions at once (several files chosen, or a project folder):
-  // ‹ › next to TEAM DROP-OFF step through them.
-  type SetItem = {
-    label: string
-    open: () => Promise<{ dat?: File; png?: File }>
-  }
-  const [missionSet, setMissionSet] = useState<SetItem[]>([])
-  const [setIdx, setSetIdx] = useState(0)
   const folderOk = projectFolderSupported()
   useEffect(() => {
     let alive = true
@@ -534,7 +526,14 @@ export function MissionEditor({
     [loadDat, importPng, projectDir],
   )
 
-  // ---- Several missions at once (state declared above, with the other state).
+  // ---- Several missions at once (several files chosen, or a project folder):
+  // ‹ › next to TEAM DROP-OFF step through them.
+  type SetItem = {
+    label: string
+    open: () => Promise<{ dat?: File; png?: File }>
+  }
+  const [missionSet, setMissionSet] = useState<SetItem[]>([])
+  const [setIdx, setSetIdx] = useState(0)
 
   const openSetItem = useCallback(
     async (items: SetItem[], i: number) => {
@@ -546,6 +545,16 @@ export function MissionEditor({
           const ok = await loadDat(dat, true)
           if (ok === false) return
         }
+        else {
+          // Map without a .dat yet: start empty; autosave names it after the map
+          setPlacements([])
+          setSelected(null)
+          setDropOff(null)
+          setTexts({})
+          setTimed(false)
+          setDatName(null)
+          markSaved()
+        }
         if (png) await importPng(png)
         setMissionSet(items)
         setSetIdx(i)
@@ -553,7 +562,7 @@ export function MissionEditor({
         toast.error(`Could not open ${it.label}`)
       }
     },
-    [loadDat, importPng],
+    [loadDat, importPng, markSaved],
   )
 
   const loadMany = useCallback(
@@ -572,15 +581,60 @@ export function MissionEditor({
     async (d: number) => {
       const n = missionSet.length
       if (n < 2) return
-      if (
-        savedSig.current !== null &&
-        missionSig !== savedSig.current &&
-        !window.confirm('Discard the unsaved changes in this mission?')
-      )
-        return
+      const dirty = savedSig.current !== null && missionSig !== savedSig.current
+      if (dirty) {
+        // Autosave the mission being left
+        if (timed && timeLimit <= 0) {
+          toast.error('Set a time above 00:00 for the timed mission first')
+          return
+        }
+        const text = serializeDat(
+          placements.map((p) => ({
+            name: resourceById(p.resourceId)?.name ?? p.name,
+            x: p.x,
+            y: p.y,
+          })),
+          timed ? timeLimit : null,
+          dropOff,
+          texts,
+        )
+        const fileName = safeDatName(datName ?? missionSet[setIdx]?.label ?? 'mission')
+        try {
+          if (projectDir && (await ensureFolderAccess(projectDir))) {
+            await writeFolderFile(
+              projectDir,
+              fileName,
+              new Blob([text], { type: 'text/plain' }),
+            )
+            toast.success(`Autosaved ${projectDir.name}/${fileName}`)
+          } else {
+            // No project folder: the browser can only download the file
+            downloadFile(new Blob([text], { type: 'text/plain' }), fileName)
+            toast.success(`Autosaved ${fileName} (downloaded)`)
+          }
+          markSaved()
+        } catch {
+          toast.error('Autosave failed — mission not changed')
+          return
+        }
+      }
       await openSetItem(missionSet, (setIdx + d + n) % n)
     },
-    [missionSet, setIdx, missionSig, openSetItem],
+    [
+      missionSet,
+      setIdx,
+      missionSig,
+      placements,
+      resourceById,
+      timed,
+      timeLimit,
+      dropOff,
+      texts,
+      datName,
+      projectDir,
+      markSaved,
+      openSetItem,
+    ],
   )
 
   // ---- Open the editor in its own tab (where the system save dialog works),
