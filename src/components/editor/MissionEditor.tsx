@@ -173,6 +173,14 @@ export function MissionEditor({
   /** Project folder holding the .dat files (Chromium browsers only). */
   const [projectDir, setProjectDir] = useState<DirHandle | null>(null)
   const [folderDialog, setFolderDialog] = useState(false)
+  // Several missions at once (several files chosen, or a project folder):
+  // ‹ › next to TEAM DROP-OFF step through them.
+  type SetItem = {
+    label: string
+    open: () => Promise<{ dat?: File; png?: File }>
+  }
+  const [missionSet, setMissionSet] = useState<SetItem[]>([])
+  const [setIdx, setSetIdx] = useState(0)
   const folderOk = projectFolderSupported()
   useEffect(() => {
     let alive = true
@@ -526,14 +534,7 @@ export function MissionEditor({
     [loadDat, importPng, projectDir],
   )
 
-  // ---- Several missions at once (several files chosen, or a project folder):
-  // ‹ › next to TEAM DROP-OFF step through them.
-  type SetItem = {
-    label: string
-    open: () => Promise<{ dat?: File; png?: File }>
-  }
-  const [missionSet, setMissionSet] = useState<SetItem[]>([])
-  const [setIdx, setSetIdx] = useState(0)
+  // ---- Several missions at once (state declared above, with the other state).
 
   const openSetItem = useCallback(
     async (items: SetItem[], i: number) => {
