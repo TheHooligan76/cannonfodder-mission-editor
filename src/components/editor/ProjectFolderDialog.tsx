@@ -25,7 +25,8 @@ export function ProjectFolderDialog({
   dir: DirHandle | null
   open: boolean
   warning?: string
-  onPick: (name: string) => void
+  /** `all` is every .dat in the folder, so ‹ › can step through them. */
+  onPick: (name: string, all: FolderDat[]) => void
   /** Falls back to the ordinary file chooser (a file outside the folder). */
   onBrowse: () => void
   onClose: () => void
@@ -79,7 +80,7 @@ export function ProjectFolderDialog({
             <button
               key={f.name}
               type="button"
-              onClick={() => onPick(f.name)}
+              onClick={() => onPick(f.name, files)}
               className="flex w-full items-center gap-2 border-b border-border px-3 py-2 text-left text-sm last:border-b-0 hover:bg-accent"
             >
               <FileText className="size-4 shrink-0" />

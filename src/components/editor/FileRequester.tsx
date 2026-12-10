@@ -34,6 +34,8 @@ export type RequesterConfig =
       warning?: string
       /** `extra` is the partner file picked together with it (map.png ↔ map.dat, same name). */
       onLoad: (file: File, extra?: File) => Promise<void> | void
+      /** Several missions/maps picked at once (different names): load them as a set. */
+      onLoadMany?: (files: File[]) => Promise<void> | void
     }
   | {
       mode: 'save'
@@ -160,6 +162,20 @@ function RequesterDialog({
   const pick = (files: FileList | File[] | null | undefined) => {
     const list = Array.from(files ?? [])
     if (!list.length) return
+    if (
+      config.mode === 'load' &&
+      config.onLoadMany &&
+      new Set(
+        list
+          .filter((x) => /\.(png|dat|txt)$/i.test(x.name))
+          .map((x) => pairKey(x.name)),
+      ).size > 1
+    ) {
+      const onLoadMany = config.onLoadMany
+      onClose()
+      void onLoadMany(list)
+      return
+    }
     // The main file is the kind this requester loads; a same-named partner
     // (map.png <-> map.dat) picked together with it is passed along too.
     const isMain = (x: File) =>
