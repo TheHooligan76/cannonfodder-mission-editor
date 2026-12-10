@@ -136,6 +136,16 @@ export async function ensureFolderAccess(dir: DirHandle): Promise<boolean> {
   }
 }
 
+/** True when the folder can be written right now, without asking the user. */
+export async function hasFolderAccess(dir: DirHandle): Promise<boolean> {
+  try {
+    if (!dir.queryPermission) return true
+    return (await dir.queryPermission({ mode: 'readwrite' })) === 'granted'
+  } catch {
+    return false
+  }
+}
+
 export type FolderDat = { name: string; size: number; modified: number }
 
 /** The .dat / .txt files directly inside the folder, newest first. */
@@ -183,32 +193,26 @@ export function pairKey(fileName: string): string {
     .replace(/[^a-z0-9]+/g, '')
 }
 
-export type FilePair = { label: string; dat?: File; png?: File }
+/** Several files → one entry per mission (map .png + mission .dat, same name). */
+export type MissionPair = { label: string; dat?: File; png?: File }
 
-/**
- * Groups loose files into mission/map pairs by `pairKey`, ignoring anything
- * that isn't a .png, .dat or .txt. Sorted by name, numbers in natural order.
- */
-export function groupPairs(files: File[]): FilePair[] {
-  const groups = new Map<string, FilePair>()
+export function groupPairs(files: File[]): MissionPair[] {
+  const by = new Map<string, MissionPair>()
   for (const f of files) {
     const isPng = /\.png$/i.test(f.name)
     const isDat = /\.(dat|txt)$/i.test(f.name)
     if (!isPng && !isDat) continue
-    const key = pairKey(f.name)
-    let g = groups.get(key)
-    if (!g) {
-      g = { label: f.name.replace(/\.[^.]+$/, '') }
-      groups.set(key, g)
+    const k = pairKey(f.name)
+    const e = by.get(k) ?? { label: f.name.replace(/\.[^.]+$/, '') }
+    if (isPng) e.png = f
+    else {
+      e.dat = f
+      e.label = f.name.replace(/\.[^.]+$/, '')
     }
-    if (isPng) g.png ??= f
-    else g.dat ??= f
+    by.set(k, e)
   }
-  return [...groups.values()].sort((a, b) =>
-    a.label.localeCompare(b.label, undefined, {
-      numeric: true,
-      sensitivity: 'base',
-    }),
+  return [...by.values()].sort((a, b) =>
+    a.label.localeCompare(b.label, undefined, { numeric: true }),
   )
 }
 

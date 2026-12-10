@@ -67,6 +67,7 @@ import {
   chooseProjectFolder,
   ensureFolderAccess,
   findPartnerInFolder,
+  hasFolderAccess,
   groupPairs,
   pairKey,
   forgetProjectFolder,
@@ -198,6 +199,8 @@ export function MissionEditor({
   const [pickingDrop, setPickingDrop] = useState(false)
   /** Mission number, name and briefing per game language. */
   const [texts, setTexts] = useState<MissionTexts>({})
+  /** Unknown `key ; value` lines of the loaded .dat, written back unchanged. */
+  const extrasRef = useRef<string[]>([])
   const [editingTexts, setEditingTexts] = useState(false)
   const textLangs = filledLanguages(texts)
 
@@ -428,6 +431,7 @@ export function MissionEditor({
         timeLimit: loadedTime,
         dropOff: loadedDrop,
         texts: loadedTexts,
+        extras: loadedExtras,
       } = parseDat(text)
       const loadedLangs = filledLanguages(loadedTexts)
       if (!entries.length && !loadedDrop && !loadedLangs.length) {
@@ -463,6 +467,7 @@ export function MissionEditor({
       setDropOff(loadedDrop)
       setPickingDrop(false)
       setTexts(loadedTexts)
+      extrasRef.current = loadedExtras
       markSaved()
       let msg = `Loaded ${next.length} resources from ${file.name}`
       if (loadedDrop) msg += ` · team drop-off ${loadedDrop.x}:${loadedDrop.y}`
@@ -531,6 +536,8 @@ export function MissionEditor({
   type SetItem = {
     label: string
     open: () => Promise<{ dat?: File; png?: File }>
+    /** Latest autosaved content, so coming back to this mission shows it. */
+    snap?: File
   }
   const [missionSet, setMissionSet] = useState<SetItem[]>([])
   const [setIdx, setSetIdx] = useState(0)
@@ -540,7 +547,9 @@ export function MissionEditor({
       const it = items[i]
       if (!it) return
       try {
-        const { dat, png } = await it.open()
+        const opened = await it.open()
+        const dat = it.snap ?? opened.dat
+        const png = opened.png
         if (dat) {
           const ok = await loadDat(dat, true)
           if (ok === false) return
@@ -551,6 +560,7 @@ export function MissionEditor({
           setSelected(null)
           setDropOff(null)
           setTexts({})
+          extrasRef.current = []
           setTimed(false)
           setDatName(null)
           markSaved()
@@ -577,42 +587,89 @@ export function MissionEditor({
     [openSetItem],
   )
 
+  /** The .dat text of the mission as it is now. */
+  const buildDatText = useCallback(
+    () =>
+      serializeDat(
+        placements.map((p) => ({
+          name: resourceById(p.resourceId)?.name ?? p.name,
+          x: p.x,
+          y: p.y,
+        })),
+        timed ? timeLimit : null,
+        dropOff,
+        texts,
+        extrasRef.current,
+      ),
+    [placements, resourceById, timed, timeLimit, dropOff, texts],
+  )
+
+  /** Writes the current mission into the project folder (and remembers it for the ‹ › set). */
+  const autosaveToFolder = useCallback(async (): Promise<boolean> => {
+    if (!projectDir) return false
+    const text = buildDatText()
+    const fileName = safeDatName(
+      datName ?? missionSet[setIdx]?.label ?? 'mission',
+    )
+    await writeFolderFile(
+      projectDir,
+      fileName,
+      new Blob([text], { type: 'text/plain' }),
+    )
+    const cur = missionSet[setIdx]
+    if (cur) cur.snap = new File([text], fileName, { type: 'text/plain' })
+    setDatName(fileName)
+    markSaved()
+    return true
+  }, [projectDir, buildDatText, datName, missionSet, setIdx, markSaved])
+
+  // Real autosave: a moment after the last change, straight into the project
+  // folder (only while the browser already allows writing there).
+  useEffect(() => {
+    if (!projectDir || !datName) return
+    if (savedSig.current === null || missionSig === savedSig.current) return
+    if (timed && timeLimit <= 0) return
+    const t = window.setTimeout(() => {
+      void (async () => {
+        try {
+          if (!(await hasFolderAccess(projectDir))) return
+          await autosaveToFolder()
+          toast.success(`Autosaved ${datName}`)
+        } catch {
+          /* the next change (or ‹ ›) tries again */
+        }
+      })()
+    }, 1500)
+    return () => window.clearTimeout(t)
+  }, [missionSig, projectDir, datName, timed, timeLimit, autosaveToFolder])
+
   const stepSet = useCallback(
     async (d: number) => {
       const n = missionSet.length
       if (n < 2) return
-      const dirty = savedSig.current !== null && missionSig !== savedSig.current
-      if (dirty) {
+      if (savedSig.current !== null && missionSig !== savedSig.current) {
         // Autosave the mission being left
         if (timed && timeLimit <= 0) {
           toast.error('Set a time above 00:00 for the timed mission first')
           return
         }
-        const text = serializeDat(
-          placements.map((p) => ({
-            name: resourceById(p.resourceId)?.name ?? p.name,
-            x: p.x,
-            y: p.y,
-          })),
-          timed ? timeLimit : null,
-          dropOff,
-          texts,
-        )
-        const fileName = safeDatName(datName ?? missionSet[setIdx]?.label ?? 'mission')
         try {
           if (projectDir && (await ensureFolderAccess(projectDir))) {
-            await writeFolderFile(
-              projectDir,
-              fileName,
-              new Blob([text], { type: 'text/plain' }),
-            )
-            toast.success(`Autosaved ${projectDir.name}/${fileName}`)
+            await autosaveToFolder()
+            toast.success(`Autosaved ${projectDir.name}/${datName ?? ''}`)
           } else {
             // No project folder: the browser can only download the file
+            const text = buildDatText()
+            const fileName = safeDatName(
+              datName ?? missionSet[setIdx]?.label ?? 'mission',
+            )
             downloadFile(new Blob([text], { type: 'text/plain' }), fileName)
+            const cur = missionSet[setIdx]
+            if (cur)
+              cur.snap = new File([text], fileName, { type: 'text/plain' })
             toast.success(`Autosaved ${fileName} (downloaded)`)
+            markSaved()
           }
-          markSaved()
         } catch {
           toast.error('Autosave failed — mission not changed')
           return
@@ -624,16 +681,14 @@ export function MissionEditor({
       missionSet,
       setIdx,
       missionSig,
-      placements,
-      resourceById,
       timed,
       timeLimit,
-      dropOff,
-      texts,
       datName,
       projectDir,
       markSaved,
       openSetItem,
+      autosaveToFolder,
+      buildDatText,
     ],
   )
 
@@ -829,6 +884,7 @@ export function MissionEditor({
       timed ? timeLimit : null,
       dropOff,
       texts,
+      extrasRef.current,
     )
     const count = placements.length
     if (projectDir && toFolder) {

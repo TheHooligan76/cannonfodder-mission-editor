@@ -85,8 +85,11 @@ export function serializeDat(
   timeLimit: TimeLimit = null,
   dropOff: Point | null = null,
   texts: MissionTexts = {},
+  extras: string[] = [],
 ): string {
   const lines = entries.map((e) => `${e.name} ; ${e.x}:${e.y}`)
+  // Lines the editor doesn't know (e.g. `coords ; pixels`, `weapons ; rifle:5`) are kept as they are
+  lines.unshift(...extras)
   if (dropOff) lines.unshift(`${DROPOFF_KEY} ; ${dropOff.x}:${dropOff.y}`)
   if (timeLimit != null)
     lines.unshift(`${TIMED_KEY} ; ${formatTime(timeLimit)}`)
@@ -100,12 +103,14 @@ export function parseDat(text: string): {
   timeLimit: TimeLimit
   dropOff: Point | null
   texts: MissionTexts
+  extras: string[]
 } {
   const entries: DatEntry[] = []
   const errors: number[] = []
   let timeLimit: TimeLimit = null
   let dropOff: Point | null = null
   const texts: MissionTexts = {}
+  const extras: string[] = []
   /** Language block being read, and the field its lines go to. */
   let block: {
     code: LangCode
@@ -152,7 +157,9 @@ export function parseDat(text: string): {
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) return
     const m = /^(.+?)\s*;\s*(-?\d+)\s*:\s*(-?\d+)\s*$/.exec(trimmed)
     if (!m) {
-      errors.push(i + 1)
+      // `key ; value` lines the game uses but the editor doesn't edit: keep them
+      if (/^[A-Za-z_]+\s*;/.test(trimmed)) extras.push(trimmed)
+      else errors.push(i + 1)
       return
     }
     const name = m[1].trim()
@@ -169,7 +176,7 @@ export function parseDat(text: string): {
   // An unclosed block at the end of the file still keeps its text.
   const open = block as { code: LangCode; briefing: string[] } | null
   if (open) texts[open.code]!.briefing = open.briefing.join('\n')
-  return { entries, errors, timeLimit, dropOff, texts }
+  return { entries, errors, timeLimit, dropOff, texts, extras }
 }
 
 export function baseName(fileName: string): string {
