@@ -427,7 +427,7 @@ export function MissionEditor({
       const loadedLangs = filledLanguages(loadedTexts)
       if (!entries.length && !loadedDrop && !loadedLangs.length) {
         toast.error('No entries found in that .dat file')
-        return
+        return false
       }
       if (
         placements.length &&
@@ -436,7 +436,7 @@ export function MissionEditor({
           `Replace the ${placements.length} resources currently on the map?`,
         )
       )
-        return
+        return false
       const byName = new Map(resources.map((r) => [r.name.toLowerCase(), r]))
       let unknown = 0
       const next: Placement[] = entries.map((e) => {
@@ -466,6 +466,7 @@ export function MissionEditor({
       if (errors.length)
         msg += ` · skipped line ${errors.slice(0, 5).join(', ')}`
       toast.success(msg)
+      return true
     },
     [placements.length, resources, markSaved],
   )
@@ -495,6 +496,31 @@ export function MissionEditor({
       }
     },
     [importPng, loadDat, projectDir],
+  )
+
+  /**
+   * Loads a .dat and, when its PNG map (same name) was picked together with it
+   * or sits in the project folder, imports that map too.
+   */
+  const loadDatAuto = useCallback(
+    async (file: File, pngPicked?: File, confirmed = false) => {
+      const ok = await loadDat(file, confirmed)
+      if (ok === false) return
+      let png = pngPicked
+      if (!png && projectDir) {
+        try {
+          if (await ensureFolderAccess(projectDir))
+            png = await readFolderFile(
+              projectDir,
+              `${baseName(file.name)}.png`,
+            )
+        } catch {
+          /* no matching PNG in the project folder */
+        }
+      }
+      if (png) await importPng(png)
+    },
+    [loadDat, importPng, projectDir],
   )
 
   // ---- Open the editor in its own tab (where the system save dialog works),
@@ -846,12 +872,12 @@ export function MissionEditor({
       try {
         const file = await readFolderFile(projectDir, name)
         setFolderDialog(false)
-        await loadDat(file, true)
+        await loadDatAuto(file, undefined, true)
       } catch {
         toast.error(`Could not read ${name}`)
       }
     },
-    [projectDir, loadDat],
+    [projectDir, loadDatAuto],
   )
 
   const openLoadDat = useCallback(async () => {
@@ -870,9 +896,9 @@ export function MissionEditor({
       warning: placements.length
         ? `Loading replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map.`
         : undefined,
-      onLoad: (file) => loadDat(file, true),
+      onLoad: (file, extra) => loadDatAuto(file, extra, true),
     })
-  }, [placements.length, loadDat, projectDir])
+  }, [placements.length, loadDatAuto, projectDir])
 
   // ---- Placement editing
   const deletePlacement = useCallback((uid: number) => {
@@ -989,8 +1015,13 @@ export function MissionEditor({
     const file =
       dropped.find((f) => !/\.(dat|txt)$/i.test(f.name)) ?? dropped[0]
     if (!file) return
-    if (/\.dat$|\.txt$/i.test(file.name)) loadDat(file)
-    else {
+    if (/\.dat$|\.txt$/i.test(file.name)) {
+      const stem = baseName(file.name).toLowerCase()
+      const png = dropped.find(
+        (f) => /\.png$/i.test(f.name) && baseName(f.name).toLowerCase() === stem,
+      )
+      void loadDatAuto(file, png)
+    } else {
       const stem = baseName(file.name).toLowerCase()
       const dat = dropped.find(
         (f) =>
@@ -1775,7 +1806,7 @@ export function MissionEditor({
             title: 'Load .DAT',
             description:
               'Choose a mission .dat file (resource_name ; X:Y per line).',
-            onLoad: (file) => loadDat(file, true),
+            onLoad: (file, extra) => loadDatAuto(file, extra, true),
           })
         }}
         onClose={() => setFolderDialog(false)}

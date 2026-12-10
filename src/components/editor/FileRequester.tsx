@@ -31,7 +31,7 @@ export type RequesterConfig =
       description: string
       /** Optional warning shown above the buttons (e.g. "replaces 12 resources"). */
       warning?: string
-      /** `extra` is a .dat picked together with a PNG map (same name). */
+      /** `extra` is the partner file picked together with it (map.png ↔ map.dat, same name). */
       onLoad: (file: File, extra?: File) => Promise<void> | void
     }
   | {
@@ -51,8 +51,8 @@ const KIND = {
     label: 'PNG image (*.png), optionally with its .dat', },
   dat: {
     ext: '.dat',
-    accept: '.dat,.txt,text/plain',
-    label: 'Mission data (*.dat)',
+    accept: '.dat,.txt,text/plain,image/png,.png',
+    label: 'Mission data (*.dat), optionally with its .png map',
   },
 } as const
 
@@ -159,22 +159,25 @@ function RequesterDialog({
   const pick = (files: FileList | File[] | null | undefined) => {
     const list = Array.from(files ?? [])
     if (!list.length) return
-    let f: File = list[0]
-    let dat: File | null = null
-    if (config.kind === 'png') {
-      // PNG map, optionally together with its mission .dat (same name)
-      f = list.find((x) => /\.png$/i.test(x.name)) ?? list[0]
-      const stem = f.name.replace(/\.[^.]+$/, '').toLowerCase()
-      dat =
-        list.find(
-          (x) =>
-            /\.(dat|txt)$/i.test(x.name) &&
-            x.name.replace(/\.[^.]+$/, '').toLowerCase() === stem,
-        ) ?? null
-    }
+    // The main file is the kind this requester loads; a same-named partner
+    // (map.png <-> map.dat) picked together with it is passed along too.
+    const isMain = (x: File) =>
+      config.kind === 'png'
+        ? /\.png$/i.test(x.name)
+        : /\.(dat|txt)$/i.test(x.name)
+    const f = list.find(isMain) ?? list[0]
+    const stem = f.name.replace(/\.[^.]+$/, '').toLowerCase()
+    const partner =
+      list.find(
+        (x) =>
+          x !== f &&
+          !isMain(x) &&
+          /\.(png|dat|txt)$/i.test(x.name) &&
+          x.name.replace(/\.[^.]+$/, '').toLowerCase() === stem,
+      ) ?? null
     setPreview(null)
     setFile(f)
-    setDatFile(dat)
+    setDatFile(partner)
   }
 
   const submit = async () => {
@@ -248,7 +251,9 @@ function RequesterDialog({
                 <span>
                   <span className="font-medium text-foreground">Browse…</span>{' '}
                   or drop a {kind.ext} file here
-                  {config.kind === 'png' && ' (add its .dat to load both)'}
+                  {' (add its '}
+                  {config.kind === 'png' ? '.dat' : '.png'}
+                  {' to load both)'}
                 </span>
                 <span className="text-xs">{kind.label}</span>
               </button>
@@ -256,7 +261,7 @@ function RequesterDialog({
                 ref={inputRef}
                 type="file"
                 accept={kind.accept}
-                multiple={config.kind === 'png'}
+                multiple
                 className="hidden"
                 onChange={(e) => {
                   pick(e.target.files)
@@ -293,7 +298,7 @@ function RequesterDialog({
                     </div>
                     {datFile && (
                       <div className="mt-1 text-xs text-foreground">
-                        + mission file {datFile.name} will be loaded too
+                        + {datFile.name} will be loaded too
                       </div>
                     )}
                     {preview?.type === 'dat' && preview.lines.length > 0 && (
