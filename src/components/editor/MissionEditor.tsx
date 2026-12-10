@@ -11,6 +11,7 @@ import { toast } from 'sonner'
 import {
   FileDown,
   FileUp,
+  FolderOpen,
   Grid3x3,
   Languages,
   Helicopter,
@@ -59,6 +60,18 @@ import type { FileType, MissionTexts, Point } from '@/lib/dat'
 import { filledLanguages } from '@/lib/dat'
 import { MissionTextDialog } from './MissionTextDialog'
 import { FileRequester } from './FileRequester'
+import { ProjectFolderDialog } from './ProjectFolderDialog'
+import {
+  chooseProjectFolder,
+  ensureFolderAccess,
+  forgetProjectFolder,
+  loadRememberedFolder,
+  projectFolderSupported,
+  readFolderFile,
+  safeDatName,
+  writeFolderFile,
+} from '@/lib/projectFolder'
+import type { DirHandle } from '@/lib/projectFolder'
 import type { RequesterConfig } from './FileRequester'
 
 const GRID = 10
@@ -152,6 +165,28 @@ export function MissionEditor({
   /** Mission time limit in seconds (used when `timed`). */
   const [timeLimit, setTimeLimit] = useState(300)
   const [requester, setRequester] = useState<RequesterConfig | null>(null)
+  /** Project folder holding the .dat files (Chromium browsers only). */
+  const [projectDir, setProjectDir] = useState<DirHandle | null>(null)
+  const [folderDialog, setFolderDialog] = useState(false)
+  const folderOk = projectFolderSupported()
+  useEffect(() => {
+    let alive = true
+    void loadRememberedFolder().then((d) => alive && d && setProjectDir(d))
+    return () => {
+      alive = false
+    }
+  }, [])
+  const pickProjectFolder = useCallback(async () => {
+    const dir = await chooseProjectFolder()
+    if (!dir) return
+    setProjectDir(dir)
+    toast.success(`Project folder: ${dir.name}`)
+  }, [])
+  const clearProjectFolder = useCallback(async () => {
+    await forgetProjectFolder()
+    setProjectDir(null)
+    toast.message('Project folder cleared')
+  }, [])
   /** Where the helicopter drops the team off (map pixels, marker centre). */
   const [dropOff, setDropOff] = useState<Point | null>(null)
   /** True while the next click on the map sets the drop-off point. */
@@ -609,7 +644,7 @@ export function MissionEditor({
     [openInOwnTab],
   )
 
-  const saveDat = useCallback(() => {
+  const saveDat = useCallback((toFolder = true) => {
     if (!placements.length && !dropOff && !textLangs.length) {
       toast.error('Nothing to save yet — drag resources onto the map')
       return
@@ -629,6 +664,33 @@ export function MissionEditor({
       texts,
     )
     const count = placements.length
+    if (projectDir && toFolder) {
+      // Straight into the project folder (same name as the loaded file, so it overwrites it)
+      const fileName = safeDatName(
+        datName ?? (map ? baseName(map.fileName) : 'mission'),
+      )
+      void (async () => {
+        if (!(await ensureFolderAccess(projectDir))) {
+          toast.error('No permission to write to the project folder')
+          return
+        }
+        try {
+          await writeFolderFile(
+            projectDir,
+            fileName,
+            new Blob([text], { type: 'text/plain' }),
+          )
+          setDatName(fileName)
+          markSaved()
+          toast.success(
+            `Saved ${count} resources to ${projectDir.name}/${fileName}`,
+          )
+        } catch {
+          toast.error('Could not write to the project folder')
+        }
+      })()
+      return
+    }
     void saveAs({
       kind: 'dat',
       title: 'Save .DAT',
@@ -656,6 +718,7 @@ export function MissionEditor({
     texts,
     textLangs,
     markSaved,
+    projectDir,
   ])
 
   const savePng = useCallback(() => {
@@ -750,7 +813,28 @@ export function MissionEditor({
     })
   }, [map, importPng])
 
-  const openLoadDat = useCallback(() => {
+  const loadFromProjectFolder = useCallback(
+    async (name: string) => {
+      if (!projectDir) return
+      try {
+        const file = await readFolderFile(projectDir, name)
+        setFolderDialog(false)
+        await loadDat(file, true)
+      } catch {
+        toast.error(`Could not read ${name}`)
+      }
+    },
+    [projectDir, loadDat],
+  )
+
+  const openLoadDat = useCallback(async () => {
+    if (projectDir) {
+      if (await ensureFolderAccess(projectDir)) {
+        setFolderDialog(true)
+        return
+      }
+      toast.error('No permission to read the project folder')
+    }
     setRequester({
       mode: 'load',
       kind: 'dat',
@@ -761,7 +845,7 @@ export function MissionEditor({
         : undefined,
       onLoad: (file) => loadDat(file, true),
     })
-  }, [placements.length, loadDat])
+  }, [placements.length, loadDat, projectDir])
 
   // ---- Placement editing
   const deletePlacement = useCallback((uid: number) => {
@@ -1103,12 +1187,48 @@ export function MissionEditor({
             <Button variant="secondary" onClick={savePng} disabled={!map}>
               <ImageDown /> SAVE PNG
             </Button>
-            <Button variant="secondary" onClick={saveDat}>
+            <Button variant="secondary" onClick={() => saveDat()}>
               <FileDown /> SAVE .DAT
             </Button>
-            <Button variant="secondary" onClick={openLoadDat}>
+            <Button variant="secondary" onClick={() => void openLoadDat()}>
               <FileUp /> LOAD .DAT
             </Button>
+            {folderOk && (
+              <div className="flex items-center gap-1">
+                <Button
+                  variant={projectDir ? 'outline' : 'secondary'}
+                  onClick={() => void pickProjectFolder()}
+                  title={
+                    projectDir
+                      ? 'Change the project folder (LOAD/SAVE .DAT use it)'
+                      : 'Choose a project folder for loading and saving .dat files'
+                  }
+                >
+                  <FolderOpen />
+                  {projectDir ? projectDir.name : 'PROJECT FOLDER'}
+                </Button>
+                {projectDir && (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => saveDat(false)}
+                      title="Save the .dat somewhere else (system save dialog)"
+                    >
+                      SAVE AS…
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void clearProjectFolder()}
+                      title="Stop using the project folder"
+                    >
+                      ✕
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
             <div className="flex h-9 items-center gap-2 rounded-md border border-border px-3">
               <Checkbox
                 id="timed-mission"
@@ -1601,6 +1721,28 @@ export function MissionEditor({
       )}
 
       <FileRequester config={requester} onClose={() => setRequester(null)} />
+      <ProjectFolderDialog
+        dir={projectDir}
+        open={folderDialog}
+        warning={
+          placements.length
+            ? `Loading replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map.`
+            : undefined
+        }
+        onPick={(n) => void loadFromProjectFolder(n)}
+        onBrowse={() => {
+          setFolderDialog(false)
+          setRequester({
+            mode: 'load',
+            kind: 'dat',
+            title: 'Load .DAT',
+            description:
+              'Choose a mission .dat file (resource_name ; X:Y per line).',
+            onLoad: (file) => loadDat(file, true),
+          })
+        }}
+        onClose={() => setFolderDialog(false)}
+      />
 
       {editingTexts && (
         <MissionTextDialog

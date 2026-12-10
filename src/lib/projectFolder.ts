@@ -1,0 +1,178 @@
+/**
+ * Project folder: one folder on disk that holds the mission .dat files.
+ * Uses the File System Access API (Chromium browsers: Chrome, Edge, Opera…).
+ * The chosen folder is remembered in IndexedDB between visits; the browser
+ * asks for permission again the first time it is used in a new session.
+ */
+
+type FileHandleLike = {
+  kind: 'file'
+  name: string
+  getFile: () => Promise<File>
+  createWritable: () => Promise<{
+    write: (data: Blob) => Promise<void>
+    close: () => Promise<void>
+  }>
+}
+
+export type DirHandle = {
+  kind: 'directory'
+  name: string
+  values: () => AsyncIterable<FileHandleLike | { kind: 'directory'; name: string }>
+  getFileHandle: (
+    name: string,
+    opts?: { create?: boolean },
+  ) => Promise<FileHandleLike>
+  queryPermission?: (d: { mode: 'read' | 'readwrite' }) => Promise<string>
+  requestPermission?: (d: { mode: 'read' | 'readwrite' }) => Promise<string>
+}
+
+type DirPickerWindow = Window & {
+  showDirectoryPicker?: (opts?: {
+    id?: string
+    mode?: 'read' | 'readwrite'
+  }) => Promise<DirHandle>
+}
+
+const DB_NAME = 'cf-mission-editor'
+const STORE = 'handles'
+const KEY = 'project-folder'
+
+function isFramed(): boolean {
+  try {
+    return window.self !== window.top
+  } catch {
+    return true
+  }
+}
+
+/** True where the browser can pick a folder and write into it. */
+export function projectFolderSupported(): boolean {
+  if (typeof window === 'undefined') return false
+  return !!(window as DirPickerWindow).showDirectoryPicker && !isFramed()
+}
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1)
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE)
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+async function dbGet(): Promise<DirHandle | null> {
+  try {
+    const db = await openDb()
+    return await new Promise((resolve) => {
+      const r = db.transaction(STORE).objectStore(STORE).get(KEY)
+      r.onsuccess = () => resolve((r.result as DirHandle) ?? null)
+      r.onerror = () => resolve(null)
+    })
+  } catch {
+    return null
+  }
+}
+
+async function dbSet(handle: DirHandle | null): Promise<void> {
+  try {
+    const db = await openDb()
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE, 'readwrite')
+      const s = tx.objectStore(STORE)
+      if (handle) s.put(handle, KEY)
+      else s.delete(KEY)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    })
+  } catch {
+    /* remembering the folder is a convenience only */
+  }
+}
+
+/** The remembered folder (without asking for permission), or null. */
+export async function loadRememberedFolder(): Promise<DirHandle | null> {
+  if (!projectFolderSupported()) return null
+  return dbGet()
+}
+
+/**
+ * Opens the system folder picker (must be called from a click) and remembers
+ * the choice. Returns null if cancelled.
+ */
+export async function chooseProjectFolder(): Promise<DirHandle | null> {
+  const w = window as DirPickerWindow
+  if (!w.showDirectoryPicker) return null
+  try {
+    const dir = await w.showDirectoryPicker({
+      id: 'cf-project',
+      mode: 'readwrite',
+    })
+    await dbSet(dir)
+    return dir
+  } catch {
+    return null
+  }
+}
+
+export async function forgetProjectFolder(): Promise<void> {
+  await dbSet(null)
+}
+
+/**
+ * Makes sure we may read and write the folder; a remembered handle needs a
+ * fresh permission grant after the browser was restarted (must be called from
+ * a click in that case).
+ */
+export async function ensureFolderAccess(dir: DirHandle): Promise<boolean> {
+  try {
+    const opts = { mode: 'readwrite' as const }
+    if (!dir.queryPermission) return true
+    if ((await dir.queryPermission(opts)) === 'granted') return true
+    if (!dir.requestPermission) return false
+    return (await dir.requestPermission(opts)) === 'granted'
+  } catch {
+    return false
+  }
+}
+
+export type FolderDat = { name: string; size: number; modified: number }
+
+/** The .dat / .txt files directly inside the folder, newest first. */
+export async function listFolderDats(dir: DirHandle): Promise<FolderDat[]> {
+  const out: FolderDat[] = []
+  for await (const entry of dir.values()) {
+    if (entry.kind !== 'file' || !/\.(dat|txt)$/i.test(entry.name)) continue
+    try {
+      const f = await (entry as FileHandleLike).getFile()
+      out.push({ name: entry.name, size: f.size, modified: f.lastModified })
+    } catch {
+      /* unreadable file: skip */
+    }
+  }
+  return out.sort((a, b) => b.modified - a.modified)
+}
+
+export async function readFolderFile(
+  dir: DirHandle,
+  name: string,
+): Promise<File> {
+  return (await dir.getFileHandle(name)).getFile()
+}
+
+export async function writeFolderFile(
+  dir: DirHandle,
+  name: string,
+  blob: Blob,
+): Promise<void> {
+  const fh = await dir.getFileHandle(name, { create: true })
+  const w = await fh.createWritable()
+  await w.write(blob)
+  await w.close()
+}
+
+/** Keeps the name inside the folder: no path separators, .dat extension. */
+export function safeDatName(name: string): string {
+  const base = name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'mission'
+  return /\.(dat|txt)$/i.test(base) ? base : `${base}.dat`
+}
