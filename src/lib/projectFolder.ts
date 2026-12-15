@@ -197,6 +197,36 @@ export function pairKey(fileName: string): string {
     .replace(/[^a-z0-9]+/g, '')
 }
 
+/**
+ * The pairing key of the map picture shared by several game modes:
+ * "Remix Mission (07).dat" and "Original Mission (07).dat" both use "Mission (07).png".
+ */
+export function sharedKey(fileName: string): string {
+  return pairKey(fileName.replace(/^[a-z]+ (?=mission\b)/i, ''))
+}
+
+/**
+ * A .dat without a picture of its own takes the shared one ("Mission (NN).png").
+ * The shared picture then is not listed again on its own.
+ */
+function attachShared<T extends { key?: string; label: string; dat?: unknown; png?: unknown }>(
+  list: T[],
+  keyOf: (e: T) => string,
+): T[] {
+  const pngOnly = new Map<string, T>()
+  for (const e of list) if (e.png && !e.dat) pngOnly.set(keyOf(e), e)
+  const used = new Set<T>()
+  for (const e of list) {
+    if (!e.dat || e.png) continue
+    const shared = pngOnly.get(sharedKey(e.label))
+    if (shared) {
+      e.png = shared.png
+      used.add(shared)
+    }
+  }
+  return list.filter((e) => !used.has(e))
+}
+
 /** Several files → one entry per mission (map .png + mission .dat, same name). */
 export type MissionPair = { label: string; dat?: File; png?: File }
 
@@ -215,7 +245,7 @@ export function groupPairs(files: File[]): MissionPair[] {
     }
     by.set(k, e)
   }
-  return [...by.values()].sort((a, b) =>
+  return attachShared([...by.values()], (e) => pairKey(e.label)).sort((a, b) =>
     a.label.localeCompare(b.label, undefined, { numeric: true }),
   )
 }
@@ -264,23 +294,34 @@ export async function listFolderMissions(
     m.modified = Math.max(m.modified, modified)
     by.set(key, m)
   }
-  return [...by.values()].sort((a, b) =>
+  return attachShared([...by.values()], (e) => e.key).sort((a, b) =>
     a.label.localeCompare(b.label, undefined, { numeric: true }),
   )
 }
 
-/** Finds the file in the folder that pairs with `fileName` (other extension). */
+/**
+ * Finds the file in the folder that pairs with `fileName` (other extension):
+ * the same name, or for a .dat like "Remix Mission (07).dat" the shared map
+ * "Mission (07).png". A shared map with several .dat files has no single partner.
+ */
 export async function findPartnerInFolder(
   dir: DirHandle,
   fileName: string,
   ext: RegExp,
 ): Promise<File | null> {
   const key = pairKey(fileName)
+  const shared = sharedKey(fileName)
+  let sharedHit: FileHandleLike | null = null
+  const viaShared: FileHandleLike[] = []
   for await (const entry of dir.values()) {
     if (entry.kind !== 'file' || !ext.test(entry.name)) continue
-    if (pairKey(entry.name) === key)
-      return (entry as FileHandleLike).getFile()
+    const k = pairKey(entry.name)
+    if (k === key) return (entry as FileHandleLike).getFile()
+    if (shared !== key && k === shared) sharedHit = entry as FileHandleLike // .dat -> shared map
+    if (sharedKey(entry.name) === key && k !== key) viaShared.push(entry as FileHandleLike) // shared map -> .dat
   }
+  if (sharedHit) return sharedHit.getFile()
+  if (viaShared.length === 1) return viaShared[0].getFile()
   return null
 }
 
