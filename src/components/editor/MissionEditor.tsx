@@ -77,7 +77,7 @@ import {
   safeDatName,
   writeFolderFile,
 } from '@/lib/projectFolder'
-import type { DirHandle } from '@/lib/projectFolder'
+import type { DirHandle, FolderMission } from '@/lib/projectFolder'
 import type { RequesterConfig } from './FileRequester'
 
 const GRID = 10
@@ -144,14 +144,27 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   })
 }
 
+/** What the page header shows next to the Mission Editor tab. */
+export type ProjectInfo = {
+  /** Project folder name (Chrome tells pages only the name, not the full path). */
+  folder: string | null
+  /** The .dat being edited, if any. */
+  file: string | null
+  /** Time of the last autosave of that .dat (ms), if any. */
+  autosavedAt: number | null
+}
+
 export function MissionEditor({
   active = true,
   onDirtyChange,
+  onProjectInfo,
 }: {
   /** False while another editor tab is shown; keyboard shortcuts are ignored then. */
   active?: boolean
   /** Reports whether the mission has changes that are not saved to a .dat file. */
   onDirtyChange?: (dirty: boolean) => void
+  /** Reports the project folder, the open .dat and its last autosave. */
+  onProjectInfo?: (info: ProjectInfo) => void
 } = {}) {
   const [resources, setResources] = useState<Resource[]>(DEFAULT_RESOURCES)
   const [dims, setDims] = useState<Record<string, { w: number; h: number }>>({})
@@ -173,7 +186,10 @@ export function MissionEditor({
   const [requester, setRequester] = useState<RequesterConfig | null>(null)
   /** Project folder holding the .dat files (Chromium browsers only). */
   const [projectDir, setProjectDir] = useState<DirHandle | null>(null)
-  const [folderDialog, setFolderDialog] = useState(false)
+  /** The project folder's mission list, opened by IMPORT PNG ('png') or LOAD .DAT ('dat'). */
+  const [folderDialog, setFolderDialog] = useState<'png' | 'dat' | null>(null)
+  /** When the open .dat was last autosaved into the project folder. */
+  const [autosavedAt, setAutosavedAt] = useState<number | null>(null)
   const folderOk = projectFolderSupported()
   useEffect(() => {
     let alive = true
@@ -183,11 +199,11 @@ export function MissionEditor({
     }
   }, [])
   const pickProjectFolder = useCallback(async () => {
-    const dir = await chooseProjectFolder()
+    const dir = await chooseProjectFolder(projectDir)
     if (!dir) return
     setProjectDir(dir)
     toast.success(`Project folder: ${dir.name}`)
-  }, [])
+  }, [projectDir])
   const clearProjectFolder = useCallback(async () => {
     await forgetProjectFolder()
     setProjectDir(null)
@@ -462,6 +478,7 @@ export function MissionEditor({
       setPlacements(next)
       setSelected(null)
       setDatName(file.name)
+      setAutosavedAt(null)
       setTimed(loadedTime != null)
       if (loadedTime != null) setTimeLimit(loadedTime)
       setDropOff(loadedDrop)
@@ -563,6 +580,7 @@ export function MissionEditor({
           extrasRef.current = []
           setTimed(false)
           setDatName(null)
+          setAutosavedAt(null)
           markSaved()
         }
         if (png) await importPng(png)
@@ -579,12 +597,38 @@ export function MissionEditor({
     async (files: File[]) => {
       const pairs = groupPairs(files)
       if (!pairs.length) return
+      // Maps picked without their .dat (or the reverse): the companion file
+      // with the same name is taken from the project folder.
+      const dir =
+        projectDir && (await hasFolderAccess(projectDir)) ? projectDir : null
       await openSetItem(
-        pairs.map((p) => ({ label: p.label, open: async () => p })),
+        pairs.map((p) => ({
+          label: p.label,
+          open: async () => {
+            if (!dir || (p.dat && p.png)) return p
+            try {
+              const dat =
+                p.dat ??
+                (p.png
+                  ? ((await findPartnerInFolder(dir, p.png.name, /\.(dat|txt)$/i)) ??
+                    undefined)
+                  : undefined)
+              const png =
+                p.png ??
+                (p.dat
+                  ? ((await findPartnerInFolder(dir, p.dat.name, /\.png$/i)) ??
+                    undefined)
+                  : undefined)
+              return { dat, png }
+            } catch {
+              return p
+            }
+          },
+        })),
         0,
       )
     },
-    [openSetItem],
+    [openSetItem, projectDir],
   )
 
   /** The .dat text of the mission as it is now. */
@@ -619,9 +663,19 @@ export function MissionEditor({
     const cur = missionSet[setIdx]
     if (cur) cur.snap = new File([text], fileName, { type: 'text/plain' })
     setDatName(fileName)
+    setAutosavedAt(Date.now())
     markSaved()
     return true
   }, [projectDir, buildDatText, datName, missionSet, setIdx, markSaved])
+
+  // The page header shows the project folder, the open .dat and its last autosave.
+  useEffect(() => {
+    onProjectInfo?.({
+      folder: projectDir?.name ?? null,
+      file: datName,
+      autosavedAt,
+    })
+  }, [projectDir, datName, autosavedAt, onProjectInfo])
 
   // Real autosave: a moment after the last change, straight into the project
   // folder (only while the browser already allows writing there).
@@ -633,8 +687,8 @@ export function MissionEditor({
       void (async () => {
         try {
           if (!(await hasFolderAccess(projectDir))) return
+          // Quiet: the page header shows the autosave time instead of a toast
           await autosaveToFolder()
-          toast.success(`Autosaved ${datName}`)
         } catch {
           /* the next change (or ‹ ›) tries again */
         }
@@ -1023,7 +1077,8 @@ export function MissionEditor({
     )
   }, [])
 
-  const openImportPng = useCallback(() => {
+  /** The file chooser for a map outside the project folder (also used where folders aren't supported). */
+  const requestImportPng = useCallback(() => {
     setRequester({
       mode: 'load',
       kind: 'png',
@@ -1037,34 +1092,8 @@ export function MissionEditor({
     })
   }, [map, importPngAuto, loadMany])
 
-  const loadFromProjectFolder = useCallback(
-    async (name: string, all: { name: string }[]) => {
-      if (!projectDir) return
-      const dir = projectDir
-      setFolderDialog(false)
-      const names = all
-        .map((f) => f.name)
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-      const items: SetItem[] = names.map((n) => ({
-        label: n.replace(/\.[^.]+$/, ''),
-        open: async () => ({
-          dat: await readFolderFile(dir, n),
-          png: (await findPartnerInFolder(dir, n, /\.png$/i)) ?? undefined,
-        }),
-      }))
-      await openSetItem(items, Math.max(0, names.indexOf(name)))
-    },
-    [projectDir, openSetItem],
-  )
-
-  const openLoadDat = useCallback(async () => {
-    if (projectDir) {
-      if (await ensureFolderAccess(projectDir)) {
-        setFolderDialog(true)
-        return
-      }
-      toast.error('No permission to read the project folder')
-    }
+  /** The file chooser for a .dat outside the project folder. */
+  const requestLoadDat = useCallback(() => {
     setRequester({
       mode: 'load',
       kind: 'dat',
@@ -1076,7 +1105,71 @@ export function MissionEditor({
       onLoad: (file, extra) => loadDatAuto(file, extra, true),
       onLoadMany: loadMany,
     })
-  }, [placements.length, loadDatAuto, loadMany, projectDir])
+  }, [placements.length, loadDatAuto, loadMany])
+
+  /**
+   * IMPORT PNG and LOAD .DAT open the project folder's mission list. Without a
+   * project folder the system folder picker comes first, and the chosen folder
+   * becomes the project folder (remembered for the next visit).
+   */
+  const openFromFolder = useCallback(
+    async (kind: 'png' | 'dat') => {
+      if (!folderOk) {
+        if (kind === 'png') requestImportPng()
+        else requestLoadDat()
+        return
+      }
+      let dir = projectDir
+      if (dir && !(await ensureFolderAccess(dir))) {
+        toast.error('No permission for the project folder, please choose it again')
+        dir = null
+      }
+      if (!dir) {
+        dir = await chooseProjectFolder(projectDir)
+        if (!dir) return
+        setProjectDir(dir)
+        toast.success(`Project folder: ${dir.name}`)
+      }
+      setFolderDialog(kind)
+    },
+    [folderOk, projectDir, requestImportPng, requestLoadDat],
+  )
+  const openImportPng = useCallback(() => void openFromFolder('png'), [openFromFolder])
+  const openLoadDat = useCallback(() => openFromFolder('dat'), [openFromFolder])
+
+  /**
+   * Opens missions picked in the project folder list: one row opens that
+   * mission and ‹ › steps through the whole folder; several ticked rows are
+   * opened as a set. A map always comes with its .dat (same name) and back.
+   */
+  const loadFromProjectFolder = useCallback(
+    async (picked: FolderMission[], all: FolderMission[]) => {
+      if (!projectDir || !picked.length) return
+      const dir = projectDir
+      setFolderDialog(null)
+      // Save the mission being left first, so nothing typed in the last moment is lost
+      if (datName && savedSig.current !== null && missionSig !== savedSig.current) {
+        try {
+          if (await hasFolderAccess(dir)) await autosaveToFolder()
+        } catch {
+          toast.error(`Could not autosave ${datName}`)
+          return
+        }
+      }
+      const list = picked.length > 1 ? picked : all
+      const start =
+        picked.length > 1 ? 0 : Math.max(0, all.findIndex((m) => m.key === picked[0].key))
+      const items: SetItem[] = list.map((m) => ({
+        label: m.label,
+        open: async () => ({
+          dat: m.dat ? await readFolderFile(dir, m.dat) : undefined,
+          png: m.png ? await readFolderFile(dir, m.png) : undefined,
+        }),
+      }))
+      await openSetItem(items, start)
+    },
+    [projectDir, openSetItem, datName, missionSig, autosaveToFolder],
+  )
 
   // ---- Placement editing
   const deletePlacement = useCallback((uid: number) => {
@@ -2004,26 +2097,26 @@ export function MissionEditor({
       <FileRequester config={requester} onClose={() => setRequester(null)} />
       <ProjectFolderDialog
         dir={projectDir}
-        open={folderDialog}
+        open={folderDialog !== null}
+        title={
+          folderDialog === 'png'
+            ? 'Import PNG: choose a map'
+            : 'Load .DAT: choose a mission'
+        }
         warning={
           placements.length
-            ? `Loading replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map.`
+            ? `Opening a mission replaces the ${placements.length} resource${placements.length === 1 ? '' : 's'} currently on the map${datName ? ` (${datName} is autosaved first)` : ''}.`
             : undefined
         }
-        onPick={(n, all) => void loadFromProjectFolder(n, all)}
+        onOpen={(picked, all) => void loadFromProjectFolder(picked, all)}
+        onChangeFolder={() => void pickProjectFolder()}
         onBrowse={() => {
-          setFolderDialog(false)
-          setRequester({
-            mode: 'load',
-            kind: 'dat',
-            title: 'Load .DAT',
-            description:
-              'Choose a mission .dat file (resource_name ; X:Y per line).',
-            onLoad: (file, extra) => loadDatAuto(file, extra, true),
-            onLoadMany: loadMany,
-          })
+          const kind = folderDialog
+          setFolderDialog(null)
+          if (kind === 'png') requestImportPng()
+          else requestLoadDat()
         }}
-        onClose={() => setFolderDialog(false)}
+        onClose={() => setFolderDialog(null)}
       />
 
       {editingTexts && (

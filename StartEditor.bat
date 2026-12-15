@@ -27,9 +27,19 @@ if not exist "node_modules\.modules.yaml" (
   )
 )
 
-rem open the browser once the editor has had a few seconds to start
-start "" cmd /c "timeout /t 6 /nobreak >nul & start "" http://localhost:3000"
+rem Chrome: the editor's project folder and autosave need it (Firefox does not let pages use folders).
+rem Falls back to the default browser when Chrome is not installed.
+set "BROWSER="
+reg query "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" /ve >nul 2>nul && set "BROWSER=chrome"
+reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" /ve >nul 2>nul && set "BROWSER=chrome"
+if not defined BROWSER echo Chrome was not found: opening the default browser. Folder features need Chrome or Edge.
+
+rem open the browser as soon as the editor answers (checks once a second, up to 2 minutes)
+start "" /min cmd /c "for /l %%i in (1,1,120) do @(curl -s -o nul http://localhost:3000 && (start "" %BROWSER% http://localhost:3000 & exit) || timeout /t 1 /nobreak >nul)"
 
 echo Starting the editor at http://localhost:3000  (close this window to stop it)
-call %PNPM% dev
+rem --strictPort: stop with a clear message if port 3000 is already taken instead of quietly using another port
+rem CF_LOCAL=1: run without Netlify's local emulation (see vite.config.ts)
+set "CF_LOCAL=1"
+call %PNPM% dev --strictPort
 pause
