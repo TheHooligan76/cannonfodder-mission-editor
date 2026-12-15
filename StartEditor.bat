@@ -16,8 +16,9 @@ set "PNPM=pnpm"
 where pnpm >nul 2>nul
 if errorlevel 1 set "PNPM=corepack pnpm"
 
-if not exist "node_modules\" (
-  echo First run: installing the editor's packages, this takes a minute...
+rem node_modules\.modules.yaml is written by pnpm only when an install has finished
+if not exist "node_modules\.modules.yaml" (
+  echo Installing the editor's packages, this takes a minute...
   call %PNPM% install
   if errorlevel 1 (
     echo Installing failed. See the messages above.
