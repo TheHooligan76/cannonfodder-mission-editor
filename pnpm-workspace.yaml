@@ -1,0 +1,4 @@
+# Packages allowed to run their install scripts (pnpm asks for approval otherwise).
+# esbuild only sets up its own program for this computer; the editor needs it.
+allowBuilds:
+  esbuild: true
