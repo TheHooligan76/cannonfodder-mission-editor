@@ -87,6 +87,18 @@ const DRAG_TYPE = 'application/x-cf-resource'
 // A resource picture can be any size (an added PNG may be 1536 px wide). On the map an icon is at most ICON_MAX px
 // on its longer side, like the built-in 256 px pictures, so a big picture does not cover the map.
 const ICON_MAX = 256
+/**
+ * The rows of a .dat the editor does not edit (coords, SQUAD, weapons, path …), as they are in the file on disk now,
+ * or null when it has none. Saving takes them from there, so a row added to the file elsewhere after it was loaded
+ * here (e.g. a `path` row) is not lost when the editor writes the file.
+ */
+async function diskExtras(dir: DirHandle, name: string): Promise<string[] | null> {
+  try {
+    return parseDat(await (await readFolderFile(dir, name)).text()).extras
+  } catch {
+    return null
+  }
+}
 const iconDims = (img: HTMLImageElement) => {
   const k = Math.min(1, ICON_MAX / Math.max(img.naturalWidth, img.naturalHeight, 1))
   return { w: img.naturalWidth * k, h: img.naturalHeight * k }
@@ -658,10 +670,12 @@ export function MissionEditor({
   /** Writes the current mission into the project folder (and remembers it for the ‹ › set). */
   const autosaveToFolder = useCallback(async (): Promise<boolean> => {
     if (!projectDir) return false
-    const text = buildDatText()
     const fileName = safeDatName(
       datName ?? missionSet[setIdx]?.label ?? 'mission',
     )
+    const ex = await diskExtras(projectDir, fileName)
+    if (ex) extrasRef.current = ex
+    const text = buildDatText()
     await writeFolderFile(
       projectDir,
       fileName,
@@ -959,10 +973,12 @@ export function MissionEditor({
           return
         }
         try {
+          const ex = await diskExtras(projectDir, fileName)
+          if (ex) extrasRef.current = ex
           await writeFolderFile(
             projectDir,
             fileName,
-            new Blob([text], { type: 'text/plain' }),
+            new Blob([buildDatText()], { type: 'text/plain' }),
           )
           setDatName(fileName)
           markSaved()
@@ -1003,6 +1019,7 @@ export function MissionEditor({
     textLangs,
     markSaved,
     projectDir,
+    buildDatText,
   ])
 
   const savePng = useCallback(() => {
