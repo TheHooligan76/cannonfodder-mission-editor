@@ -171,7 +171,7 @@ export function parseDat(text: string): {
       dropOff = { x: Math.max(0, Number(m[2])), y: Math.max(0, Number(m[3])) }
       return
     }
-    entries.push({ name, x: Number(m[2]), y: Number(m[3]) })
+    entries.push({ name: name === 'camo_soldier' ? 'soldier' : name, x: Number(m[2]), y: Number(m[3]) }) // no camo soldiers any more (TheHooligan76)
   })
   // An unclosed block at the end of the file still keeps its text.
   const open = block as { code: LangCode; briefing: string[] } | null

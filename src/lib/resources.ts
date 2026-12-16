@@ -8,7 +8,6 @@ export type Resource = {
 const BUILT_IN: Array<[string, string]> = [
   ['01_soldier', 'soldier'],
   ['02_unlimited_soldier', 'unlimited_soldier'],
-  ['03_camo_soldier', 'camo_soldier'],
   ['04_car', 'car'],
   ['05_mine', 'mine'],
   ['06_tank', 'tank'],
