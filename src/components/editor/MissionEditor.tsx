@@ -84,6 +84,13 @@ const GRID = 10
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 8
 const DRAG_TYPE = 'application/x-cf-resource'
+// A resource picture can be any size (an added PNG may be 1536 px wide). On the map an icon is at most ICON_MAX px
+// on its longer side, like the built-in 256 px pictures, so a big picture does not cover the map.
+const ICON_MAX = 256
+const iconDims = (img: HTMLImageElement) => {
+  const k = Math.min(1, ICON_MAX / Math.max(img.naturalWidth, img.naturalHeight, 1))
+  return { w: img.naturalWidth * k, h: img.naturalHeight * k }
+}
 
 type MapState = {
   url: string
@@ -282,7 +289,7 @@ export function MissionEditor({
         if (img.complete && img.naturalWidth && !dims[r.id]) {
           setDims((d) => ({
             ...d,
-            [r.id]: { w: img.naturalWidth, h: img.naturalHeight },
+            [r.id]: iconDims(img),
           }))
         }
         continue
@@ -292,7 +299,7 @@ export function MissionEditor({
       img.onload = () =>
         setDims((d) => ({
           ...d,
-          [r.id]: { w: img.naturalWidth, h: img.naturalHeight },
+          [r.id]: iconDims(img),
         }))
       img.src = r.src
     }
@@ -964,8 +971,8 @@ export function MissionEditor({
             img,
             p.x,
             p.y,
-            img.naturalWidth * iconScale,
-            img.naturalHeight * iconScale,
+            iconDims(img).w * iconScale,
+            iconDims(img).h * iconScale,
           )
         } else {
           ctx.strokeStyle = '#ff4040'
