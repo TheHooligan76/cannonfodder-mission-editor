@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Map as MapIcon, Crosshair } from 'lucide-react'
+import { Map as MapIcon, Crosshair, FolderOpen } from 'lucide-react'
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { MissionEditor } from '@/components/editor/MissionEditor'
+import type { ProjectInfo } from '@/components/editor/MissionEditor'
 
 type EditorTab = 'map' | 'mission'
 
@@ -22,6 +23,11 @@ export function EditorShell() {
   const [mapLoaded, setMapLoaded] = useState(false)
   const [missionDirty, setMissionDirty] = useState(false)
   const [mapDirty, setMapDirty] = useState(false)
+  const [project, setProject] = useState<ProjectInfo>({
+    folder: null,
+    file: null,
+    autosavedAt: null,
+  })
   const frameRef = useRef<HTMLIFrameElement>(null)
 
   // Restore the last used tab (browser only). A hand-off from a framed
@@ -102,6 +108,7 @@ export function EditorShell() {
             {missionDirty && <UnsavedDot />}
           </TabsTrigger>
         </TabsList>
+        <ProjectPath info={project} />
       </header>
 
       <TabsContent
@@ -126,6 +133,7 @@ export function EditorShell() {
         <MissionEditor
           active={tab === 'mission'}
           onDirtyChange={setMissionDirty}
+          onProjectInfo={setProject}
         />
       </TabsContent>
     </Tabs>
@@ -142,5 +150,40 @@ function UnsavedDot() {
       />
       <span className="sr-only">(unsaved changes)</span>
     </>
+  )
+}
+
+/**
+ * Project folder, the open .dat and its last autosave, next to the tabs.
+ * Browsers give pages only the folder's name, not its full path on disk.
+ */
+function ProjectPath({ info }: { info: ProjectInfo }) {
+  if (!info.folder) {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <FolderOpen aria-hidden className="size-4" />
+        No project folder: IMPORT PNG or LOAD .DAT sets one
+      </p>
+    )
+  }
+  const time = info.autosavedAt
+    ? new Date(info.autosavedAt).toLocaleTimeString()
+    : null
+  return (
+    <p
+      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+      title="Project folder (the browser shows only its name, not the full path)"
+    >
+      <FolderOpen aria-hidden className="size-4 shrink-0 text-primary" />
+      <span className="truncate text-foreground">
+        {info.folder}
+        {info.file ? ` \\ ${info.file}` : ''}
+      </span>
+      {info.file && (
+        <span className="shrink-0">
+          {time ? `· autosaved ${time}` : '· autosave on'}
+        </span>
+      )}
+    </p>
   )
 }
