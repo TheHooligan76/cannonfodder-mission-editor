@@ -205,16 +205,25 @@ export function sharedKey(fileName: string): string {
   return pairKey(fileName.replace(/^[a-z]+ (?=mission\b)/i, ''))
 }
 
+/** The pairing key of the Original mission's own picture: "Remix Mission (01).dat" -> "Original Mission (01).png". */
+export function originalKey(fileName: string): string {
+  return 'original' + sharedKey(fileName)
+}
+
 /**
- * A .dat without a picture of its own takes the shared one ("Mission (NN).png").
- * The shared picture then is not listed again on its own.
+ * A .dat without a picture of its own takes the shared one ("Mission (NN).png"),
+ * else the Original mission's ("Original Mission (NN).png": the Remix missions are
+ * copies of the Original ones, TheHooligan76). The shared picture then is not
+ * listed again on its own.
  */
 function attachShared<T extends { key?: string; label: string; dat?: unknown; png?: unknown }>(
   list: T[],
   keyOf: (e: T) => string,
 ): T[] {
   const pngOnly = new Map<string, T>()
+  const withPng = new Map<string, T>()
   for (const e of list) if (e.png && !e.dat) pngOnly.set(keyOf(e), e)
+  for (const e of list) if (e.png) withPng.set(keyOf(e), e)
   const used = new Set<T>()
   for (const e of list) {
     if (!e.dat || e.png) continue
@@ -222,7 +231,10 @@ function attachShared<T extends { key?: string; label: string; dat?: unknown; pn
     if (shared) {
       e.png = shared.png
       used.add(shared)
+      continue
     }
+    const original = withPng.get(originalKey(e.label))
+    if (original && original !== e) e.png = original.png // the Original mission keeps its own entry
   }
   return list.filter((e) => !used.has(e))
 }
@@ -311,16 +323,20 @@ export async function findPartnerInFolder(
 ): Promise<File | null> {
   const key = pairKey(fileName)
   const shared = sharedKey(fileName)
+  const original = originalKey(fileName)
   let sharedHit: FileHandleLike | null = null
+  let originalHit: FileHandleLike | null = null
   const viaShared: FileHandleLike[] = []
   for await (const entry of dir.values()) {
     if (entry.kind !== 'file' || !ext.test(entry.name)) continue
     const k = pairKey(entry.name)
     if (k === key) return (entry as FileHandleLike).getFile()
     if (shared !== key && k === shared) sharedHit = entry as FileHandleLike // .dat -> shared map
+    if (original !== key && k === original && /\.png$/i.test(entry.name)) originalHit = entry as FileHandleLike // Remix .dat -> the Original's map
     if (sharedKey(entry.name) === key && k !== key) viaShared.push(entry as FileHandleLike) // shared map -> .dat
   }
   if (sharedHit) return sharedHit.getFile()
+  if (originalHit) return originalHit.getFile()
   if (viaShared.length === 1) return viaShared[0].getFile()
   return null
 }

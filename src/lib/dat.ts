@@ -65,6 +65,53 @@ export function serializeTexts(texts: MissionTexts): string[] {
 
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim()
 
+/** Weapons the squad has when the mission starts (`weapons ; grenade:4 bazooka:2 decoy:2 molotov:2`). */
+export type Weapons = { grenade: number; bazooka: number; decoy: number; molotov: number }
+export const WEAPON_LIST: { key: keyof Weapons; label: string }[] = [
+  { key: 'grenade', label: 'GRENADE' },
+  { key: 'bazooka', label: 'BAZOOKA' },
+  { key: 'decoy', label: 'DECOY' },
+  { key: 'molotov', label: 'MOLOTOV' },
+]
+/** The game's own amounts when a .dat has no weapons row. */
+export const DEFAULT_WEAPONS: Weapons = { grenade: 4, bazooka: 2, decoy: 2, molotov: 2 }
+/** Names in a weapons row and the weapon each one sets (law = bazooka, napalm = molotov). */
+const WEAPON_NAMES: Record<string, keyof Weapons> = {
+  grenade: 'grenade', gren: 'grenade', law: 'bazooka', bazooka: 'bazooka', decoy: 'decoy', molotov: 'molotov', napalm: 'molotov',
+}
+const isWeaponsRow = (line: string) => /^weapons\s*;/i.test(line.trim())
+
+/** Starting weapons from a .dat's kept rows (defaults for whatever the row leaves out). */
+export function readWeapons(extras: string[]): Weapons {
+  const w = { ...DEFAULT_WEAPONS }
+  for (const line of extras.filter(isWeaponsRow)) {
+    for (const tok of line.split(';')[1].trim().split(/\s+/)) {
+      const [k, v] = tok.split(':')
+      const key = WEAPON_NAMES[k?.toLowerCase()]
+      if (key && v !== undefined) w[key] = Math.max(0, parseInt(v, 10) || 0)
+    }
+  }
+  return w
+}
+
+/**
+ * The kept rows with the weapons row set to `w`. Other entries of the row (e.g. `rifle:5 aid:1`) stay;
+ * with only the default amounts and nothing else the row is left out.
+ */
+export function withWeapons(extras: string[], w: Weapons): string[] {
+  const others: string[] = []
+  for (const line of extras.filter(isWeaponsRow)) {
+    for (const tok of line.split(';')[1].trim().split(/\s+/)) {
+      if (tok && !WEAPON_NAMES[tok.split(':')[0].toLowerCase()]) others.push(tok)
+    }
+  }
+  const rest = extras.filter((l) => !isWeaponsRow(l))
+  const changed = WEAPON_LIST.some(({ key }) => w[key] !== DEFAULT_WEAPONS[key])
+  if (!changed && !others.length) return rest
+  const own = WEAPON_LIST.map(({ key }) => `${key}:${w[key]}`)
+  return [`weapons ; ${[...others, ...own].join(' ')}`, ...rest]
+}
+
 /** Time limit in whole seconds, or null for an untimed mission. */
 export type TimeLimit = number | null
 
@@ -171,7 +218,7 @@ export function parseDat(text: string): {
       dropOff = { x: Math.max(0, Number(m[2])), y: Math.max(0, Number(m[3])) }
       return
     }
-    entries.push({ name, x: Number(m[2]), y: Number(m[3]) })
+    entries.push({ name: name === 'camo_soldier' ? 'soldier' : name, x: Number(m[2]), y: Number(m[3]) }) // no camo soldiers any more (TheHooligan76)
   })
   // An unclosed block at the end of the file still keeps its text.
   const open = block as { code: LangCode; briefing: string[] } | null

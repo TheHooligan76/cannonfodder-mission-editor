@@ -1,6 +1,6 @@
-# CannonFodder Mission/Map Editor
+# Killin' Fieldz Mission/Map Editor
 
-A browser-based map and mission editor for **CannonFodder** by Mikko "The Hooligan" Virtanen.
+A browser-based map and mission editor for **Killin' Fieldz** by Mikko "The Hooligan" Virtanen.
 
 Import a PNG map, drag soldiers, vehicles, mines and other resources onto it,
 and save the mission as a plain-text `.dat` file the game can read.

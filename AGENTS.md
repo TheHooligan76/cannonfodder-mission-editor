@@ -4,7 +4,7 @@ This document describes the project for developers and AI agents working on this
 
 ## Project Overview
 
-CannonFodder Mission/Map Editor — a single-page, fully client-side app with two tabs: a **Map Editor** (tile-based map painting, exported as PNG) and a **Mission Editor** (placing game resources on a PNG map and saving them as a text `.dat` file, `resource_name ; X:Y` per line). No backend, no database; resource renames, custom resource images and the last used tab persist in `localStorage`.
+Killin' Fieldz Mission/Map Editor — a single-page, fully client-side app with two tabs: a **Map Editor** (tile-based map painting, exported as PNG) and a **Mission Editor** (placing game resources on a PNG map and saving them as a text `.dat` file, `resource_name ; X:Y` per line). No backend, no database; resource renames, custom resource images and the last used tab persist in `localStorage`.
 
 ### Editor architecture
 

@@ -6,9 +6,9 @@ import { NotFoundPage } from '@/components/error-pages'
 
 import '../styles.css'
 
-const siteName = 'CannonFodder Mission/Map Editor'
+const siteName = "Killin' Fieldz Mission/Map Editor"
 const siteDescription =
-  'Browser-based map and mission editor for CannonFodder: paint tile maps with huts, bridges and buildings, then place soldiers, tanks and helicopters on a 10x10 grid and save missions as .dat files.'
+  "Browser-based map and mission editor for Killin' Fieldz: paint tile maps with huts, bridges and buildings, then place soldiers, tanks and helicopters on a 10x10 grid and save missions as .dat files."
 
 export const Route = createRootRoute({
   head: () => ({

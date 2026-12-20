@@ -1,7 +1,7 @@
 @echo off
-rem CannonFodder Mission Editor: installs what it needs on the first run, then starts it at http://localhost:3000
+rem Killin' Fieldz Mission Editor: installs what it needs on the first run, then starts it at http://localhost:3000
 rem Close this window to stop the editor.
-title CannonFodder Mission Editor
+title Killin' Fieldz Mission Editor
 cd /d "%~dp0"
 
 where node >nul 2>nul

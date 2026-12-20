@@ -58,8 +58,8 @@ import {
   serializeDat,
   writeToHandle,
 } from '@/lib/dat'
-import type { FileType, MissionTexts, Point } from '@/lib/dat'
-import { filledLanguages } from '@/lib/dat'
+import type { FileType, MissionTexts, Point, Weapons } from '@/lib/dat'
+import { DEFAULT_WEAPONS, WEAPON_LIST, filledLanguages, readWeapons, withWeapons } from '@/lib/dat'
 import { MissionTextDialog } from './MissionTextDialog'
 import { FileRequester } from './FileRequester'
 import { ProjectFolderDialog } from './ProjectFolderDialog'
@@ -84,6 +84,25 @@ const GRID = 10
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 8
 const DRAG_TYPE = 'application/x-cf-resource'
+// A resource picture can be any size (an added PNG may be 1536 px wide). On the map an icon is at most ICON_MAX px
+// on its longer side, like the built-in 256 px pictures, so a big picture does not cover the map.
+const ICON_MAX = 256
+/**
+ * The rows of a .dat the editor does not edit (coords, SQUAD, weapons, path …), as they are in the file on disk now,
+ * or null when it has none. Saving takes them from there, so a row added to the file elsewhere after it was loaded
+ * here (e.g. a `path` row) is not lost when the editor writes the file.
+ */
+async function diskExtras(dir: DirHandle, name: string): Promise<string[] | null> {
+  try {
+    return parseDat(await (await readFolderFile(dir, name)).text()).extras
+  } catch {
+    return null
+  }
+}
+const iconDims = (img: HTMLImageElement) => {
+  const k = Math.min(1, ICON_MAX / Math.max(img.naturalWidth, img.naturalHeight, 1))
+  return { w: img.naturalWidth * k, h: img.naturalHeight * k }
+}
 
 type MapState = {
   url: string
@@ -131,6 +150,7 @@ type HandoffState = {
   timeLimit?: number
   dropOff?: Point | null
   texts?: MissionTexts
+  weapons?: Weapons
 }
 
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))
@@ -217,6 +237,8 @@ export function MissionEditor({
   const [texts, setTexts] = useState<MissionTexts>({})
   /** Unknown `key ; value` lines of the loaded .dat, written back unchanged. */
   const extrasRef = useRef<string[]>([])
+  /** Weapons the squad starts the mission with (the .dat's `weapons` row). */
+  const [weapons, setWeapons] = useState<Weapons>(DEFAULT_WEAPONS)
   const [editingTexts, setEditingTexts] = useState(false)
   const textLangs = filledLanguages(texts)
 
@@ -234,8 +256,9 @@ export function MissionEditor({
         timed ? timeLimit : null,
         dropOff,
         texts,
+        weapons,
       ]),
-    [placements, timed, timeLimit, dropOff, texts],
+    [placements, timed, timeLimit, dropOff, texts, weapons],
   )
   const savedSig = useRef<string | null>(null)
   const [savedVersion, setSavedVersion] = useState(0)
@@ -298,7 +321,7 @@ export function MissionEditor({
         if (img.complete && img.naturalWidth && !dims[r.id]) {
           setDims((d) => ({
             ...d,
-            [r.id]: { w: img.naturalWidth, h: img.naturalHeight },
+            [r.id]: iconDims(img),
           }))
         }
         continue
@@ -308,7 +331,7 @@ export function MissionEditor({
       img.onload = () =>
         setDims((d) => ({
           ...d,
-          [r.id]: { w: img.naturalWidth, h: img.naturalHeight },
+          [r.id]: iconDims(img),
         }))
       img.src = r.src
     }
@@ -485,6 +508,7 @@ export function MissionEditor({
       setPickingDrop(false)
       setTexts(loadedTexts)
       extrasRef.current = loadedExtras
+      setWeapons(readWeapons(loadedExtras))
       markSaved()
       let msg = `Loaded ${next.length} resources from ${file.name}`
       if (loadedDrop) msg += ` · team drop-off ${loadedDrop.x}:${loadedDrop.y}`
@@ -578,6 +602,7 @@ export function MissionEditor({
           setDropOff(null)
           setTexts({})
           extrasRef.current = []
+          setWeapons(DEFAULT_WEAPONS)
           setTimed(false)
           setDatName(null)
           setAutosavedAt(null)
@@ -643,18 +668,20 @@ export function MissionEditor({
         timed ? timeLimit : null,
         dropOff,
         texts,
-        extrasRef.current,
+        withWeapons(extrasRef.current, weapons),
       ),
-    [placements, resourceById, timed, timeLimit, dropOff, texts],
+    [placements, resourceById, timed, timeLimit, dropOff, texts, weapons],
   )
 
   /** Writes the current mission into the project folder (and remembers it for the ‹ › set). */
   const autosaveToFolder = useCallback(async (): Promise<boolean> => {
     if (!projectDir) return false
-    const text = buildDatText()
     const fileName = safeDatName(
       datName ?? missionSet[setIdx]?.label ?? 'mission',
     )
+    const ex = await diskExtras(projectDir, fileName)
+    if (ex) extrasRef.current = ex
+    const text = buildDatText()
     await writeFolderFile(
       projectDir,
       fileName,
@@ -759,6 +786,7 @@ export function MissionEditor({
     timeLimit,
     dropOff,
     texts,
+    weapons,
   })
   useEffect(() => {
     latest.current = {
@@ -772,6 +800,7 @@ export function MissionEditor({
       timeLimit,
       dropOff,
       texts,
+      weapons,
     }
   })
 
@@ -808,6 +837,7 @@ export function MissionEditor({
         timeLimit: s.timeLimit,
         dropOff: s.dropOff,
         texts: s.texts,
+        weapons: s.weapons,
       }
       w.postMessage({ type: `${HANDOFF}:state`, state }, window.location.origin)
     }
@@ -846,6 +876,7 @@ export function MissionEditor({
       if (typeof s.timeLimit === 'number') setTimeLimit(s.timeLimit)
       setDropOff(s.dropOff ?? null)
       setTexts(s.texts ?? {})
+      setWeapons(s.weapons ?? DEFAULT_WEAPONS)
       if (s.map) {
         const { blob, fileName } = s.map
         const url = URL.createObjectURL(blob)
@@ -938,7 +969,7 @@ export function MissionEditor({
       timed ? timeLimit : null,
       dropOff,
       texts,
-      extrasRef.current,
+      withWeapons(extrasRef.current, weapons),
     )
     const count = placements.length
     if (projectDir && toFolder) {
@@ -952,10 +983,12 @@ export function MissionEditor({
           return
         }
         try {
+          const ex = await diskExtras(projectDir, fileName)
+          if (ex) extrasRef.current = ex
           await writeFolderFile(
             projectDir,
             fileName,
-            new Blob([text], { type: 'text/plain' }),
+            new Blob([buildDatText()], { type: 'text/plain' }),
           )
           setDatName(fileName)
           markSaved()
@@ -996,6 +1029,7 @@ export function MissionEditor({
     textLangs,
     markSaved,
     projectDir,
+    buildDatText,
   ])
 
   const savePng = useCallback(() => {
@@ -1018,8 +1052,8 @@ export function MissionEditor({
             img,
             p.x,
             p.y,
-            img.naturalWidth * iconScale,
-            img.naturalHeight * iconScale,
+            iconDims(img).w * iconScale,
+            iconDims(img).h * iconScale,
           )
         } else {
           ctx.strokeStyle = '#ff4040'
@@ -1632,18 +1666,57 @@ export function MissionEditor({
                 </div>
               )}
             </div>
-            <Button
-              variant="secondary"
-              onClick={() => setEditingTexts(true)}
-              title="Mission number, name and briefing for each game language"
-            >
-              <Languages /> MISSION TEXT
-              {textLangs.length > 0 && (
-                <span className="font-mono text-xs opacity-80">
-                  {textLangs.join(' ')}
-                </span>
-              )}
-            </Button>
+            <div className="flex flex-col items-start gap-1">
+              <Button
+                variant="secondary"
+                onClick={() => setEditingTexts(true)}
+                title="Mission number, name and briefing for each game language"
+              >
+                <Languages /> MISSION TEXT
+                {textLangs.length > 0 && (
+                  <span className="font-mono text-xs opacity-80">
+                    {textLangs.join(' ')}
+                  </span>
+                )}
+              </Button>
+              {/* Weapons the squad has when the mission starts (TheHooligan76) */}
+              <div
+                className="flex flex-nowrap items-center gap-3 rounded-md border border-border px-2 py-1"
+                role="group"
+                aria-label="Weapons at the start of the mission"
+              >
+                {WEAPON_LIST.map(({ key, label }) => (
+                  <div key={key} className="flex items-center gap-1">
+                    <span
+                      className={`text-xs font-medium ${weapons[key] !== DEFAULT_WEAPONS[key] ? '' : 'opacity-70'}`}
+                      title={`Default ${DEFAULT_WEAPONS[key]}`}
+                    >
+                      {label}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="icon-sm"
+                      className="size-6"
+                      onClick={() => setWeapons((w) => ({ ...w, [key]: Math.max(0, w[key] - 1) }))}
+                      disabled={weapons[key] <= 0}
+                      aria-label={`Fewer ${label}`}
+                    >
+                      −
+                    </Button>
+                    <span className="w-6 text-center text-sm tabular-nums">{weapons[key]}</span>
+                    <Button
+                      variant="outline"
+                      size="icon-sm"
+                      className="size-6"
+                      onClick={() => setWeapons((w) => ({ ...w, [key]: Math.min(99, w[key] + 1) }))}
+                      aria-label={`More ${label}`}
+                    >
+                      +
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
             <div className="flex h-9 items-center gap-1">
               <Button
                 variant={pickingDrop ? 'default' : 'secondary'}

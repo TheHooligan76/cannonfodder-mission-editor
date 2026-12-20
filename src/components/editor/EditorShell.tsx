@@ -90,7 +90,7 @@ export function EditorShell() {
       <header className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-border bg-card px-4 py-3 sm:px-6">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <h1 className="font-display text-sm leading-relaxed text-primary sm:text-base">
-            CannonFodder Mission/Map Editor
+            Killin&apos; Fieldz Mission/Map Editor
           </h1>
           <p className="text-sm text-muted-foreground">
             by Mikko &quot;The Hooligan&quot; Virtanen
